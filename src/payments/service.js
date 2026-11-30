@@ -1,0 +1,188 @@
+// Órdenes de pago. Flujo: crear → (cliente avisa que pagó) → confirmar (admin o webhook) → alta o renovación automática.
+//
+// Dos máquinas de estado separadas para que un fallo del panel VPN nunca "pierda" un pago confirmado:
+//   state:        pending → verifying → paid | rejected          (el dinero)
+//   fulfillment:  none → processing → done | failed              (la entrega; reintentable)
+// Cada transición se reclama con un updateOne condicionado, de modo que dos webhooks simultáneos
+// (o un webhook y un admin) no pueden entregar el servicio dos veces.
+const crypto = require("crypto");
+const plans = require("../admin/plans");
+const clients = require("../admin/clients");
+const ops = require("../admin/ops");
+const remna = require("../admin/remna");
+const countries = require("../admin/countries");
+const methods = require("./methods");
+const gateways = require("./gateways");
+const { normalize } = require("../i18n");
+
+const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
+const money = (n) => Math.round(Number(n) * 100) / 100;
+const OPEN = ["pending", "verifying"];
+
+const pick = (obj, lang, fallback = "es") => (obj && (obj[lang] || obj.en || obj[fallback] || obj[Object.keys(obj)[0]])) || "";
+
+// Pasarelas cobran en USD: precio del país si está en USD, o el precio base si lo está; si no, el plan no se puede pagar así.
+function usdPrice(plan, country) {
+  const p = plans.priceFor(plan, country);
+  if (p.currency === "USD") return p;
+  if (plan.price && plan.price.currency === "USD" && plan.price.amount > 0) return plan.price;
+  throw err("Este plan no tiene precio en USD: no se puede pagar con una pasarela cripto (usa un método manual)");
+}
+
+// Busca al cliente por client_id o por sus contactos. NO lo crea: el alta se hace al final, cuando la orden ya es válida.
+async function findClient(db, input) {
+  if (input.client_id) {
+    const c = await clients.getClient(db, input.client_id);
+    if (!c) throw err("No existe ese cliente");
+    return { client: c };
+  }
+  const d = input.client || {};
+  const email = String(d.email || "").trim().toLowerCase();
+  const whatsapp = String(d.whatsapp || "").replace(/[\s()-]/g, "");
+  const telegram_id = d.telegram_id ? Number(d.telegram_id) : null;
+  if (!email && !whatsapp && !telegram_id) throw err("Indica client_id o un contacto del cliente (email, whatsapp o telegram_id)");
+  for (const [k, v] of [["telegram_id", telegram_id], ["whatsapp", whatsapp], ["email", email]]) {
+    if (!v) continue;
+    const hit = await db.collection("clients").findOne({ [k]: v });
+    if (hit) return { client: hit };
+  }
+  return { client: null, draft: { name: String(d.name || "").trim() || "Cliente", email, whatsapp, ...(telegram_id ? { telegram_id } : {}), country: d.country || input.country, lang: d.lang || input.lang || "" } };
+}
+
+// Crea la orden. Para pasarelas crea antes la factura; si eso falla, no queda ninguna orden a medias.
+async function createOrder(db, cfg, input, ctx = {}) {
+  const { fetchImpl } = ctx;
+  const plan = await plans.getPlan(db, input.plan_id);
+  if (!plan || !plan.active) throw err("Ese plan no está disponible");
+  const country = String(input.country || "").toUpperCase();
+  if (!countries.CODE_RE.test(country)) throw err("country debe ser un código de 2 letras (ej. PE, RU)");
+  if (!(await countries.isSellable(db, country))) throw err("No vendemos en ese país");
+  const method = await methods.getMethod(db, input.method_id);
+  if (!method || !method.active) throw err("Ese método de pago no está disponible");
+  if (!methods.appliesTo(method, country)) throw err("Ese método de pago no está disponible en ese país");
+  const automatic = methods.isGateway(method.type);
+  if (automatic && !methods.gatewayReady(cfg, method.type)) throw err("Ese método de pago no está configurado todavía");
+
+  const found = await findClient(db, input);
+  const known = found.client;
+  if (known && known.state === "bloqueado") throw err("Este cliente está bloqueado");
+
+  let renew = null;
+  if (input.subscription_id) {
+    renew = await ops.getSubscriptionById(db, input.subscription_id);
+    if (!renew) throw err("No existe esa suscripción");
+    if (!known || renew.client_id !== known.id) throw err("Esa suscripción no pertenece a este cliente");
+  }
+
+  const price = automatic ? usdPrice(plan, country) : plans.priceFor(plan, country);
+  if (!(price.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
+  const lang = normalize(input.lang) || (known && known.lang) || cfg.defaultLocale;
+  const now = new Date();
+  const payment = {
+    id: crypto.randomUUID(), client_id: known ? known.id : null, plan_id: plan.id,
+    plan_snapshot: { names: plan.names, duration_days: plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
+    country, amount: money(price.amount), currency: price.currency,
+    method_id: method.id, method_type: method.type,
+    method_snapshot: { names: method.names, details: method.details || {}, instructions: method.instructions || {} },
+    subscription_id: renew ? renew.id : null,
+    state: "pending", fulfillment: "none", reference: "", evidence_url: "", note: String(input.note || "").slice(0, 500),
+    lang, source: ctx.source || "directo", created_by: ctx.actor || null,
+    expires_at: new Date(now.getTime() + (automatic ? 1 : cfg.paymentHoldHours || 24) * 3600e3),
+    states: [{ state: "pending", at: now, by: ctx.actor || ctx.source || "cliente" }],
+    createdAt: now, updatedAt: now,
+  };
+  if (automatic) {
+    const inv = await gateways.createInvoice(cfg, fetchImpl, method.type, payment, `${pick(plan.names, lang)} · ${cfg.brandName}`);
+    payment.gateway = { provider: inv.provider, ref: inv.ref, url: inv.url };
+    payment.gateway_ref = inv.ref; // plano, para poder buscarlo desde el webhook
+  }
+  // El cliente se crea al final: una orden inválida o una pasarela caída no dejan registros a medias.
+  if (!known) payment.client_id = (await clients.createClient(db, { ...found.draft, source: ctx.source || "directo" }, ctx.actor || null)).id;
+  await db.collection("payments").insertOne(payment);
+  return payment;
+}
+
+// El cliente avisa que ya pagó (referencia y/o captura). Pasa a "verifying" para que el admin lo revise.
+async function reportPayment(db, id, { reference, evidence_url } = {}, { clientId } = {}) {
+  const p = await getPayment(db, id);
+  if (!p) throw err("No existe esa orden");
+  if (clientId && p.client_id !== clientId) throw err("Esa orden no es de este cliente");
+  if (methods.isGateway(p.method_type)) throw err("Esta orden se confirma sola al pagar en la pasarela");
+  const ref = String(reference || "").trim().slice(0, 200), url = String(evidence_url || "").trim();
+  if (url && !/^https:\/\/\S+$/.test(url)) throw err("evidence_url debe ser una URL https://");
+  if (!ref && !url) throw err("Indica la referencia del pago o el enlace de la captura");
+  const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, { $set: { state: "verifying", reference: ref, evidence_url: url, updatedAt: new Date() }, $push: { states: { state: "verifying", at: new Date(), by: "cliente" } } });
+  if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
+  return getPayment(db, id);
+}
+
+// Confirma el pago (admin o webhook). Idempotente: confirmar dos veces no entrega dos veces.
+async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fetchImpl } = {}) {
+  const p = await getPayment(db, id);
+  if (!p) throw err("No existe esa orden");
+  if (p.state === "rejected") throw err("Esa orden fue rechazada");
+  const now = new Date();
+  const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, {
+    $set: { state: "paid", paid_at: now, confirmed_by: by || via, confirmed_via: via, updatedAt: now, ...(gateway_ref ? { gateway_ref: String(gateway_ref) } : {}) },
+    $push: { states: { state: "paid", at: now, by: by || via } },
+  });
+  const first = !!r.matchedCount; // solo quien cambió el estado "gana"
+  const fulfilled = await fulfill(db, cfg, id, { fetchImpl });
+  return { payment: await getPayment(db, id), first, fulfillment: fulfilled };
+}
+
+async function rejectPayment(db, id, { by, reason } = {}) {
+  const p = await getPayment(db, id);
+  if (!p) throw err("No existe esa orden");
+  const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, {
+    $set: { state: "rejected", reject_reason: String(reason || "").trim().slice(0, 300), updatedAt: new Date() },
+    $push: { states: { state: "rejected", at: new Date(), by: by || "admin" } },
+  });
+  if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
+  return getPayment(db, id);
+}
+
+// Entrega el servicio de una orden pagada: renueva la suscripción indicada o crea una nueva. Nunca lanza.
+async function fulfill(db, cfg, id, { fetchImpl } = {}) {
+  const claim = await db.collection("payments").updateOne({ id, state: "paid", fulfillment: { $in: ["none", "failed"] } }, { $set: { fulfillment: "processing", updatedAt: new Date() } });
+  if (!claim.matchedCount) { const p = await getPayment(db, id); return { ok: !!p && p.fulfillment === "done", skipped: true, status: p && p.fulfillment }; }
+  const p = await getPayment(db, id);
+  try {
+    const client = await clients.getClient(db, p.client_id);
+    const days = p.plan_snapshot.duration_days;
+    let sub;
+    if (p.subscription_id) {
+      sub = await ops.extendSubscription(db, p.subscription_id, days);
+      await remna.propagate(db, cfg, sub, "extend", { days }, { fetchImpl });
+    } else {
+      const out = await remna.provisionFromPlan(db, cfg, { plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
+      sub = out.doc;
+      await clients.linkSubscription(db, p.client_id, sub.id);
+    }
+    if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
+    await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", updatedAt: new Date() } });
+    return { ok: true, subscription_id: sub.id };
+  } catch (e) {
+    await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "failed", fulfillment_error: String(e.message || e).slice(0, 300), updatedAt: new Date() } });
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
+const getPayment = (db, id) => db.collection("payments").findOne({ id });
+const getByGatewayRef = (db, ref) => db.collection("payments").findOne({ gateway_ref: String(ref) });
+
+// Una orden "pending" vencida se muestra como "expired" (sigue pudiéndose confirmar: el dinero pudo llegar tarde).
+const effectiveState = (p) => (p.state === "pending" && p.expires_at && new Date(p.expires_at) < new Date() ? "expired" : p.state);
+
+async function listPayments(db, { state, client_id, q, limit = 200 } = {}) {
+  let rows = await db.collection("payments").find({}).toArray();
+  if (client_id) rows = rows.filter((p) => p.client_id === client_id);
+  rows = rows.map((p) => ({ ...p, state_effective: effectiveState(p) }));
+  if (state) rows = rows.filter((p) => p.state_effective === state || p.state === state);
+  if (q) { const n = String(q).toLowerCase(); rows = rows.filter((p) => [p.id, p.reference, p.method_id, p.plan_id].some((x) => String(x || "").toLowerCase().includes(n))); }
+  return rows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, Math.min(Number(limit) || 200, 500));
+}
+
+const present = ({ _id, ...p }) => ({ ...p, state_effective: effectiveState(p) });
+
+module.exports = { createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, OPEN };

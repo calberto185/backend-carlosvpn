@@ -1,0 +1,94 @@
+// Administración de pagos: órdenes, métodos de pago y países. Cada pantalla tiene su propio permiso.
+const express = require("express");
+const { makeGuard } = require("../auth/middleware");
+const { audit } = require("../lib/audit");
+const countries = require("../admin/countries");
+const methods = require("../payments/methods");
+const payments = require("../payments/service");
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+
+function paymentsRouter({ db, cfg, fetchImpl }) {
+  const r = express.Router();
+  const requirePerm = makeGuard(db);
+  const actor = (req) => (req.user ? req.user.email || req.user.id : null);
+
+  // --- Países ---
+  r.get("/api/countries", requirePerm("settings/countries", "view"), wrap(async (req, res) => {
+    res.json({ countries: await countries.listCountries(db, { activeOnly: req.query.active === "true", q: req.query.q }), currencies: countries.CURRENCIES });
+  }));
+  r.patch("/api/countries/:code", requirePerm("settings/countries", "update"), wrap(async (req, res) => {
+    const c = await countries.updateCountry(db, req.params.code, req.body || {});
+    await audit(db, req, "country_update", c.code, { fields: Object.keys(req.body || {}) });
+    res.json({ country: c });
+  }));
+
+  // --- Métodos de pago ---
+  r.get("/api/payment-methods", requirePerm("settings/payment-methods", "view"), wrap(async (_req, res) => {
+    res.json({
+      methods: (await methods.listMethods(db)).map((m) => ({ ...methods.present(m), ready: methods.gatewayReady(cfg, m.type) })),
+      types: { manual: methods.MANUAL_TYPES, gateway: methods.GATEWAY_TYPES },
+      gateways: Object.fromEntries(methods.GATEWAY_TYPES.map((t) => [t, methods.gatewayReady(cfg, t)])), // ¿están sus claves en el entorno?
+    });
+  }));
+  r.post("/api/payment-methods", requirePerm("settings/payment-methods", "create"), wrap(async (req, res) => {
+    const m = await methods.createMethod(db, req.body || {});
+    await audit(db, req, "payment_method_create", m.id, { type: m.type });
+    res.status(201).json({ method: methods.present(m) });
+  }));
+  r.patch("/api/payment-methods/:id", requirePerm("settings/payment-methods", "update"), wrap(async (req, res) => {
+    const m = await methods.updateMethod(db, req.params.id, req.body || {});
+    await audit(db, req, "payment_method_update", m.id, { fields: Object.keys(req.body || {}) });
+    res.json({ method: methods.present(m) });
+  }));
+  r.delete("/api/payment-methods/:id", requirePerm("settings/payment-methods", "delete"), wrap(async (req, res) => {
+    await methods.deleteMethod(db, req.params.id);
+    await audit(db, req, "payment_method_delete", req.params.id);
+    res.json({ ok: true });
+  }));
+
+  // --- Órdenes de pago ---
+  r.get("/api/payments", requirePerm("payments", "view"), wrap(async (req, res) => {
+    const { state, client_id, q, limit } = req.query;
+    res.json({ payments: (await payments.listPayments(db, { state, client_id, q, limit })).map(payments.present) });
+  }));
+  r.get("/api/payments/:id", requirePerm("payments", "view"), wrap(async (req, res) => {
+    const p = await payments.getPayment(db, req.params.id);
+    if (!p) return res.status(404).json({ error: "not_found" });
+    res.json({ payment: payments.present(p) });
+  }));
+  // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
+  r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {
+    const b = req.body || {};
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, lang: b.lang, note: b.note }, { source: "directo", actor: actor(req), fetchImpl });
+    await audit(db, req, "payment_create", p.id, { method: p.method_id, plan: p.plan_id });
+    let out = { payment: p };
+    if (b.already_paid === true) {
+      if (b.reference) await payments.reportPayment(db, p.id, { reference: b.reference });
+      out = await payments.confirmPayment(db, cfg, p.id, { by: actor(req), via: "admin", fetchImpl });
+      await audit(db, req, "payment_confirm", p.id, { via: "admin", fulfillment: out.fulfillment.ok });
+    }
+    res.status(201).json({ payment: payments.present(out.payment), fulfillment: out.fulfillment || null });
+  }));
+  r.post("/api/payments/:id/confirm", requirePerm("payments", "update"), wrap(async (req, res) => {
+    const out = await payments.confirmPayment(db, cfg, req.params.id, { by: actor(req), via: "admin", fetchImpl });
+    await audit(db, req, "payment_confirm", req.params.id, { via: "admin", fulfillment: out.fulfillment.ok, first: out.first });
+    res.json({ payment: payments.present(out.payment), fulfillment: out.fulfillment });
+  }));
+  r.post("/api/payments/:id/reject", requirePerm("payments", "update"), wrap(async (req, res) => {
+    const p = await payments.rejectPayment(db, req.params.id, { by: actor(req), reason: (req.body || {}).reason });
+    await audit(db, req, "payment_reject", p.id, { reason: p.reject_reason });
+    res.json({ payment: payments.present(p) });
+  }));
+  // Reintenta la entrega de un pago ya confirmado cuya entrega falló (por ejemplo, el panel VPN estaba caído).
+  r.post("/api/payments/:id/retry", requirePerm("payments", "update"), wrap(async (req, res) => {
+    const p = await payments.getPayment(db, req.params.id);
+    if (!p) return res.status(404).json({ error: "not_found" });
+    if (p.state !== "paid") return res.status(400).json({ error: "validation", message: "Solo se reintenta la entrega de órdenes ya pagadas" });
+    const fulfillment = await payments.fulfill(db, cfg, p.id, { fetchImpl });
+    await audit(db, req, "payment_retry", p.id, { ok: fulfillment.ok });
+    res.json({ payment: payments.present(await payments.getPayment(db, p.id)), fulfillment });
+  }));
+  return r;
+}
+module.exports = { paymentsRouter };

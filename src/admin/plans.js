@@ -3,7 +3,7 @@ const { LOCALES, normalize } = require("../i18n");
 
 const err = (m) => Object.assign(new Error(m), { code: "VALIDATION" });
 const ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
-const CURRENCIES = ["USD", "EUR", "RUB", "PEN", "USDT"];
+const { CURRENCIES } = require("./countries");
 
 // Nombres por idioma: { es: "Mensual", en: "Monthly", ... }. Se exige al menos uno; el resto cae a inglés/español.
 function cleanNames(names) {
@@ -163,4 +163,4 @@ async function seedExamplePlans(db, { panel_ids = [] } = {}) {
   return created;
 }
 
-module.exports = { priceFor, validatePlan, createPlan, updatePlan, listPlans, getPlan, seedExamplePlans, CURRENCIES };
+module.exports = { cleanNames, cleanTexts, priceFor, validatePlan, createPlan, updatePlan, listPlans, getPlan, seedExamplePlans, CURRENCIES };

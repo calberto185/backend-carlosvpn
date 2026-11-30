@@ -18,6 +18,11 @@ function load(env = process.env) {
     rateLimitPerMin: num(env.RATE_LIMIT_PER_MIN, 30),
     defaultLocale: env.DEFAULT_LOCALE || "es",
     sessionTtlHours: num(env.SESSION_TTL_HOURS, 12),
+    // Pagos. Los secretos de las pasarelas viven solo en el entorno (nunca en la base ni en la API).
+    serviceKey: String(env.BOT_API_KEY || "").trim(), // clave que usan los bots y la web de ventas para llamar a /api/bot/*
+    nowpayments: { apiKey: String(env.NOWPAYMENTS_API_KEY || "").trim(), ipnSecret: String(env.NOWPAYMENTS_IPN_SECRET || "").trim() },
+    cryptobot: { token: String(env.CRYPTOBOT_API_TOKEN || "").trim() },
+    paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
   return cfg;
 }
