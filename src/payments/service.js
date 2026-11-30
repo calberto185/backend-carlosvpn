@@ -18,6 +18,7 @@ const { normalize } = require("../i18n");
 const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
 const money = (n) => Math.round(Number(n) * 100) / 100;
 const OPEN = ["pending", "verifying"];
+const notify = require("../notify/service");
 const RENEW_MODES = ["new", "keep", "replace"];
 
 const pick = (obj, lang, fallback = "es") => (obj && (obj[lang] || obj.en || obj[fallback] || obj[Object.keys(obj)[0]])) || "";
@@ -139,7 +140,7 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
   return { payment: await getPayment(db, id), first, fulfillment: fulfilled };
 }
 
-async function rejectPayment(db, id, { by, reason } = {}) {
+async function rejectPayment(db, id, { by, reason, cfg } = {}) {
   const p = await getPayment(db, id);
   if (!p) throw err("No existe esa orden");
   const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, {
@@ -147,7 +148,9 @@ async function rejectPayment(db, id, { by, reason } = {}) {
     $push: { states: { state: "rejected", at: new Date(), by: by || "admin" } },
   });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
-  return getPayment(db, id);
+  const out = await getPayment(db, id);
+  if (cfg) { try { await notify.enqueueOrderEvent(db, cfg, out, "rejected"); } catch (e) { console.error("[notify] rechazo:", e.message); } }
+  return out;
 }
 
 // Revoca la suscripción anterior de un cliente que eligió "nueva suscripción": deja de servirse aquí al instante y en el
@@ -205,6 +208,7 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
     }
     if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
     await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", updatedAt: new Date() } });
+    try { await notify.enqueueOrderEvent(db, cfg, await getPayment(db, id), "delivered"); } catch (e) { console.error("[notify] entrega:", e.message); }
     return { ok: true, subscription_id: sub.id };
   } catch (e) {
     await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "failed", fulfillment_error: String(e.message || e).slice(0, 300), updatedAt: new Date() } });

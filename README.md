@@ -179,3 +179,13 @@ Al crear una orden (`POST /api/bot/orders`, o `POST /api/payments` desde el pane
 - **Correo**: SMTP por variables `SMTP_*`; sin configurar, quedan en cola. **Bots**: `POST /api/bot/outbox/claim {channel, limit}` devuelve avisos (arrendamiento de 5 min) y `POST /api/bot/outbox/:id/ack {ok, error?, permanent?}` confirma; hasta 5 intentos.
 - **Panel**: pantalla *Avisos* (permiso `notifications`): ver la cola, reintentar fallidos y *Ejecutar ahora*.
 - Tras cambiar variables hay que **recrear** el contenedor (reiniciar no relee el `.env`).
+
+## Bot de Telegram
+
+Proceso aparte (`src/bots/telegram/index.js`), misma imagen que el backend, sin dependencias nuevas. Habla con el backend por `/api/bot/*` con la clave de servicio.
+
+- **Qué hace**: menú en 7 idiomas (toma el idioma de Telegram; `/lang` lo cambia); Comprar (país → plan → método); si el cliente ya tiene suscripción pregunta **mantener** (suma días), **nueva y revocar la anterior** (suma sus días) o **adicional**; instrucciones de pago manual o botón de pasarela; «Ya pagué» (número de operación o captura); Mis suscripciones y **Mi enlace** (solo el dueño); estado de la orden.
+- **Avisos**: cada 10 s toma la cola `telegram` del backend (`/api/bot/outbox/claim`) y la envía: vencimientos 3,2,1,-1,-2,-3, pago entregado (con el enlace) y pago rechazado. Si el usuario bloqueó al bot, el aviso se marca como fallido y no se reintenta.
+- **Capturas**: con `TELEGRAM_ADMIN_CHAT_ID` se copian a ese chat y la orden pasa a verificación; sin él, el bot pide el número de operación como texto.
+- **Variables** (solo en el `.env` del VPS): `TELEGRAM_BOT_TOKEN`, `BOT_API_KEY`, opcional `TELEGRAM_ADMIN_CHAT_ID`. Se activa con `COMPOSE_PROFILES=telegram`.
+- Solo puede haber **una** instancia (long polling).

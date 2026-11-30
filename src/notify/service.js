@@ -3,7 +3,7 @@
 const crypto = require("crypto");
 const { DAY, graceMs } = require("../lib/lifecycle");
 const { normalize } = require("../i18n");
-const { render } = require("./templates");
+const { render, renderOrder } = require("./templates");
 
 const MAX_ATTEMPTS = 5, LEASE_MS = 5 * 60e3, STALE_SEND_MS = 36 * 3600e3, CHANNELS = ["telegram", "whatsapp", "email"];
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -58,6 +58,28 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
   return created;
 }
 
+// Avisa al cliente, por el canal por el que compró (telegram/whatsapp), que su pago se entregó o se rechazó. Una vez por orden y evento.
+async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } = {}) {
+  if (!payment || !["telegram", "whatsapp"].includes(payment.source)) return null;
+  const client = await db.collection("clients").findOne({ id: payment.client_id });
+  const to = client && (payment.source === "telegram" ? client.telegram_id : client.whatsapp);
+  if (!to) return null;
+  const key = `pay|${payment.id}|${event}`;
+  if (await db.collection("outbox").findOne({ key })) return null;
+  const lang = normalize(payment.lang) || normalize(client.lang) || cfg.defaultLocale;
+  const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName };
+  let kind = "rejected";
+  if (event === "delivered") {
+    const sub = payment.subscription_id && await db.collection("subscriptions").findOne({ id: payment.subscription_id });
+    if (!sub) return null;
+    kind = (payment.renew_mode || "new") === "keep" ? "renewed" : "delivered";
+    Object.assign(vars, { label: sub.label || client.name || "VPN", date: day(new Date(sub.expires_at).getTime()), url: `${cfg.publicBaseUrl}/s/${sub.sub_token}`, replaced: payment.renew_mode === "replace" });
+  } else vars.reason = payment.reject_reason || "";
+  const text = renderOrder(lang, kind, vars, cfg.renewUrl || cfg.supportUrl);
+  const doc = { id: crypto.randomUUID(), key, kind: "order_" + event, k: 0, channel: payment.source, to: String(to), lang, subject: "", text, sub_id: payment.subscription_id || null, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
+  try { await db.collection("outbox").insertOne(doc); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
+}
+
 // Un bot (o el envío de correo) reclama avisos de su canal. Reclamo atómico con arrendamiento: si no confirma, se reintenta.
 async function claim(db, { channel, limit = 20, now = Date.now() }) {
   if (!CHANNELS.includes(channel)) throw Object.assign(new Error(`channel debe ser: ${CHANNELS.join(" | ")}`), { code: "VALIDATION" });
@@ -103,4 +125,4 @@ async function retry(db, id) {
   return db.collection("outbox").findOne({ id });
 }
 
-module.exports = { dueOffset, message, enqueueDue, claim, ack, expireStale, list, retry, CHANNELS, MAX_ATTEMPTS };
+module.exports = { enqueueOrderEvent, dueOffset, message, enqueueDue, claim, ack, expireStale, list, retry, CHANNELS, MAX_ATTEMPTS };

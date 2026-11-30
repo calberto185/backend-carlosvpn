@@ -12,6 +12,7 @@ const payments = require("../payments/service");
 const { normalize } = require("../i18n");
 const { audit } = require("../lib/audit");
 const notify = require("../notify/service");
+const { phase } = require("../lib/lifecycle");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -58,6 +59,33 @@ function botRouter({ db, cfg, fetchImpl }) {
     res.json({ id: d.id, state: d.state });
   }));
 
+  // Países donde se vende (activos y visibles), para que el bot los ofrezca.
+  // Países donde se puede vender de verdad (activos, visibles y con algún método de pago aplicable). Los que el admin configuró
+  // a propósito (precio o método propio del país) salen primero; el resto se alcanza escribiendo el código.
+  r.get("/api/bot/countries", wrap(async (_req, res) => {
+    const list = (await countries.listCountries(db, { activeOnly: true })).filter((c) => c.visible !== false);
+    const ms = (await methods.listMethods(db)).filter((m) => m.active && m.visible !== false && methods.gatewayReady(cfg, m.type));
+    const ps = (await plans.listPlans(db, { activeOnly: true })).filter((p) => p.visible);
+    const out = [];
+    for (const c of list) {
+      const mine = ms.filter((m) => methods.appliesTo(m, c.code));
+      if (!mine.length || !ps.some((p) => plans.priceFor(p, c.code).amount > 0)) continue;
+      const special = mine.some((m) => (m.countries || []).includes(c.code)) || ps.some((p) => (p.country_prices || []).some((x) => x.country === c.code));
+      out.push({ code: c.code, name: c.name, native: c.native, currency: c.currency, special });
+    }
+    out.sort((a, b) => Number(b.special) - Number(a.special));
+    res.json({ countries: out });
+  }));
+
+  // Enlace de una suscripción del propio cliente (se verifica que el telegram_id/whatsapp/email sea de su dueño).
+  r.get("/api/bot/subscriptions/:id/link", wrap(async (req, res) => {
+    const q = req.query;
+    const found = await payments.findClient(db, { client: { telegram_id: q.telegram_id, whatsapp: q.whatsapp, email: q.email } });
+    const s = await ops.getSubscriptionById(db, req.params.id);
+    if (!found.client || !s || s.client_id !== found.client.id || s.status === "revoked") return res.status(404).json({ error: "not_found" });
+    res.json({ url: `${cfg.publicBaseUrl}/s/${s.sub_token}`, expires_at: s.expires_at });
+  }));
+
   // Suscripciones de un cliente (por su contacto), para que el bot ofrezca "mantener" o "nueva". Nunca incluye el enlace.
   r.get("/api/bot/subscriptions", wrap(async (req, res) => {
     const q = req.query;
@@ -67,8 +95,8 @@ function botRouter({ db, cfg, fetchImpl }) {
     const names = new Map((await plans.listPlans(db)).map((p) => [p.id, p.names]));
     const subs = (await clients.clientSubscriptions(db, found.client.id)).filter((s) => s.status !== "revoked")
       .sort((a, b) => new Date(b.expires_at) - new Date(a.expires_at))
-      .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
-    res.json({ client: { id: found.client.id, name: found.client.name }, subscriptions: subs });
+      .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, phase: phase(cfg, s), plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
+    res.json({ client: { id: found.client.id, name: found.client.name, country: found.client.country || "", lang: found.client.lang || "" }, subscriptions: subs });
   }));
 
   // Catálogo para un país: planes con su precio local y los métodos que se pueden usar ahí.

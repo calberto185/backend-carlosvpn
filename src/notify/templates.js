@@ -2,6 +2,7 @@
 // Variables: {brand} {label} {date} {until} {n} {renew}
 const T = {
   es: {
+    delivered: "{brand}: ¡pago confirmado! Tu suscripción está lista. Vence el {date}.\nTu enlace (cópialo en tu app): {url}{note}", renewed: "{brand}: ¡pago confirmado! Tu suscripción «{label}» quedó renovada hasta el {date}.", rejected: "{brand}: no pudimos confirmar tu pago{reason}. Si ya pagaste, escríbenos. {renew}", replacedNote: "\nTu suscripción anterior fue revocada y sus días restantes se sumaron a esta.", reasonLine: "Motivo: {r}",
     pre: "{brand}: tu suscripción «{label}» vence el {date}. Días restantes: {n}. {renew}",
     post: "{brand}: tu suscripción «{label}» venció el {date}. Tu servicio seguirá activo hasta el {until}. {renew}",
     final: "{brand}: tu suscripción «{label}» venció el {date}. Hoy es el último día de gracia ({until}); después se suspenderá. {renew}",
@@ -9,6 +10,7 @@ const T = {
     subjPre: "Tu suscripción está por vencer", subjPost: "Tu suscripción venció",
   },
   en: {
+    delivered: "{brand}: payment confirmed! Your subscription is ready. It expires on {date}.\nYour link (paste it into your app): {url}{note}", renewed: "{brand}: payment confirmed! Your subscription “{label}” is renewed until {date}.", rejected: "{brand}: we couldn't confirm your payment{reason}. If you already paid, contact us. {renew}", replacedNote: "\nYour previous subscription was revoked and its remaining days were added to this one.", reasonLine: "Reason: {r}",
     pre: "{brand}: your subscription “{label}” expires on {date}. Days left: {n}. {renew}",
     post: "{brand}: your subscription “{label}” expired on {date}. Your service stays active until {until}. {renew}",
     final: "{brand}: your subscription “{label}” expired on {date}. Today is the last grace day ({until}); after that it will be suspended. {renew}",
@@ -16,6 +18,7 @@ const T = {
     subjPre: "Your subscription is about to expire", subjPost: "Your subscription has expired",
   },
   ru: {
+    delivered: "{brand}: оплата подтверждена! Подписка готова. Действует до {date}.\nВаша ссылка (вставьте в приложение): {url}{note}", renewed: "{brand}: оплата подтверждена! Подписка «{label}» продлена до {date}.", rejected: "{brand}: не удалось подтвердить оплату{reason}. Если вы уже оплатили, напишите нам. {renew}", replacedNote: "\nПредыдущая подписка отозвана, её оставшиеся дни добавлены к этой.", reasonLine: "Причина: {r}",
     pre: "{brand}: ваша подписка «{label}» истекает {date}. Осталось дней: {n}. {renew}",
     post: "{brand}: ваша подписка «{label}» истекла {date}. Сервис продолжит работать до {until}. {renew}",
     final: "{brand}: ваша подписка «{label}» истекла {date}. Сегодня последний льготный день ({until}); затем она будет приостановлена. {renew}",
@@ -23,6 +26,7 @@ const T = {
     subjPre: "Ваша подписка скоро истекает", subjPost: "Ваша подписка истекла",
   },
   zh: {
+    delivered: "{brand}：付款已确认！您的订阅已就绪，有效期至 {date}。\n您的链接（粘贴到应用中）：{url}{note}", renewed: "{brand}：付款已确认！您的订阅“{label}”已续期至 {date}。", rejected: "{brand}：我们无法确认您的付款{reason}。如果您已付款，请联系我们。{renew}", replacedNote: "\n您之前的订阅已被撤销，其剩余天数已并入本订阅。", reasonLine: "原因：{r}",
     pre: "{brand}：您的订阅“{label}”将于 {date} 到期。剩余天数：{n}。{renew}",
     post: "{brand}：您的订阅“{label}”已于 {date} 到期。服务将持续到 {until}。{renew}",
     final: "{brand}：您的订阅“{label}”已于 {date} 到期。今天是宽限期的最后一天（{until}），之后将被暂停。{renew}",
@@ -30,6 +34,7 @@ const T = {
     subjPre: "您的订阅即将到期", subjPost: "您的订阅已到期",
   },
   ar: {
+    delivered: "{brand}: تم تأكيد الدفع! اشتراكك جاهز وينتهي في {date}.\nرابطك (الصقه في التطبيق): {url}{note}", renewed: "{brand}: تم تأكيد الدفع! تم تجديد اشتراكك «{label}» حتى {date}.", rejected: "{brand}: لم نتمكن من تأكيد دفعتك{reason}. إذا كنت قد دفعت بالفعل فتواصل معنا. {renew}", replacedNote: "\nتم إلغاء اشتراكك السابق وأُضيفت أيامه المتبقية إلى هذا الاشتراك.", reasonLine: "السبب: {r}",
     pre: "{brand}: ينتهي اشتراكك «{label}» في {date}. الأيام المتبقية: {n}. {renew}",
     post: "{brand}: انتهى اشتراكك «{label}» في {date}. ستبقى خدمتك فعّالة حتى {until}. {renew}",
     final: "{brand}: انتهى اشتراكك «{label}» في {date}. اليوم هو آخر يوم من فترة السماح ({until})، وبعده سيتم تعليقه. {renew}",
@@ -37,6 +42,7 @@ const T = {
     subjPre: "اشتراكك على وشك الانتهاء", subjPost: "انتهى اشتراكك",
   },
   hi: {
+    delivered: "{brand}: भुगतान की पुष्टि हो गई! आपकी सदस्यता तैयार है, यह {date} को समाप्त होगी।\nआपका लिंक (ऐप में पेस्ट करें): {url}{note}", renewed: "{brand}: भुगतान की पुष्टि हो गई! आपकी सदस्यता «{label}» {date} तक नवीनीकृत हो गई।", rejected: "{brand}: हम आपके भुगतान की पुष्टि नहीं कर सके{reason}। यदि आप भुगतान कर चुके हैं तो हमसे संपर्क करें। {renew}", replacedNote: "\nआपकी पिछली सदस्यता रद्द कर दी गई और उसके शेष दिन इसमें जोड़ दिए गए।", reasonLine: "कारण: {r}",
     pre: "{brand}: आपकी सदस्यता «{label}» {date} को समाप्त हो रही है। शेष दिन: {n}। {renew}",
     post: "{brand}: आपकी सदस्यता «{label}» {date} को समाप्त हो गई। आपकी सेवा {until} तक चालू रहेगी। {renew}",
     final: "{brand}: आपकी सदस्यता «{label}» {date} को समाप्त हो गई। आज अनुग्रह अवधि का अंतिम दिन ({until}) है; इसके बाद यह निलंबित हो जाएगी। {renew}",
@@ -44,6 +50,7 @@ const T = {
     subjPre: "आपकी सदस्यता जल्द समाप्त होने वाली है", subjPost: "आपकी सदस्यता समाप्त हो गई",
   },
   bn: {
+    delivered: "{brand}: পেমেন্ট নিশ্চিত হয়েছে! আপনার সাবস্ক্রিপশন প্রস্তুত, মেয়াদ {date} পর্যন্ত।\nআপনার লিংক (অ্যাপে পেস্ট করুন): {url}{note}", renewed: "{brand}: পেমেন্ট নিশ্চিত হয়েছে! আপনার সাবস্ক্রিপশন «{label}» {date} পর্যন্ত নবায়ন হয়েছে।", rejected: "{brand}: আমরা আপনার পেমেন্ট নিশ্চিত করতে পারিনি{reason}। আপনি পেমেন্ট করে থাকলে আমাদের জানান। {renew}", replacedNote: "\nআপনার আগের সাবস্ক্রিপশন বাতিল করা হয়েছে এবং তার বাকি দিনগুলো এটিতে যোগ করা হয়েছে।", reasonLine: "কারণ: {r}",
     pre: "{brand}: আপনার সাবস্ক্রিপশন «{label}» {date} তারিখে শেষ হচ্ছে। বাকি দিন: {n}। {renew}",
     post: "{brand}: আপনার সাবস্ক্রিপশন «{label}» {date} তারিখে শেষ হয়েছে। আপনার সেবা {until} পর্যন্ত চালু থাকবে। {renew}",
     final: "{brand}: আপনার সাবস্ক্রিপশন «{label}» {date} তারিখে শেষ হয়েছে। আজ গ্রেস সময়ের শেষ দিন ({until}); এরপর এটি স্থগিত হবে। {renew}",
@@ -60,4 +67,13 @@ function render(lang, kind, vars, renewUrl) {
   return { subject: `${vars.brand}: ${kind === "pre" ? t.subjPre : t.subjPost}`, text: fill(t[kind], { ...vars, renew }).trim() };
 }
 
-module.exports = { render, LANGS: Object.keys(T) };
+// Avisos de una orden: kind "delivered" | "renewed" | "rejected". vars: brand, label, date, url, note(bool), reason
+function renderOrder(lang, kind, vars, renewUrl) {
+  const t = T[lang] || T.en;
+  const renew = renewUrl ? fill(t.renewUrl, { url: renewUrl }) : t.renewNone;
+  const note = vars.replaced ? t.replacedNote : "";
+  const reason = vars.reason ? `. ${fill(t.reasonLine, { r: vars.reason })}` : "";
+  return fill(t[kind], { brand: vars.brand, label: vars.label || "", date: vars.date || "", url: vars.url || "", note, reason, renew }).trim();
+}
+
+module.exports = { render, renderOrder, LANGS: Object.keys(T) };

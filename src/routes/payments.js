@@ -76,7 +76,7 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
     res.json({ payment: payments.present(out.payment), fulfillment: out.fulfillment });
   }));
   r.post("/api/payments/:id/reject", requirePerm("payments", "update"), wrap(async (req, res) => {
-    const p = await payments.rejectPayment(db, req.params.id, { by: actor(req), reason: (req.body || {}).reason });
+    const p = await payments.rejectPayment(db, req.params.id, { by: actor(req), reason: (req.body || {}).reason, cfg });
     await audit(db, req, "payment_reject", p.id, { reason: p.reject_reason });
     res.json({ payment: payments.present(p) });
   }));

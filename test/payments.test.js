@@ -350,7 +350,7 @@ test("API de bots: suscripciones del cliente por contacto (sin enlaces ni revoca
   const subs = await s.db.collection("subscriptions").find({}).toArray();
   const txt = await (await s.bot("/api/bot/subscriptions?telegram_id=111&lang=es")).text(); const j = JSON.parse(txt);
   assert.equal(j.subscriptions.length, 2);
-  assert.deepEqual(Object.keys(j.subscriptions[0]).sort(), ["expires_at", "id", "label", "plan_id", "plan_name", "status"]);
+  assert.deepEqual(Object.keys(j.subscriptions[0]).sort(), ["expires_at", "id", "label", "phase", "plan_id", "plan_name", "status"]);
   assert.equal(j.subscriptions[0].plan_name, "Mensual");
   for (const x of subs) assert.ok(!txt.includes(x.sub_token) && !txt.includes("/s/"), "nunca devuelve el enlace");
   await s.db.collection("subscriptions").updateOne({ id: subs[0].id }, { $set: { status: "revoked" } });
@@ -517,4 +517,44 @@ test("firmas: NOWPayments ordena las claves recursivamente; CryptoBot usa SHA256
   assert.equal(gateways.verifyCryptoBot("tok", Buffer.from('{"x":2}'), gateways.cryptobotSignature("tok", raw)), false);
   assert.equal(gateways.verifyCryptoBot("", raw, "aa"), false);
   assert.equal(gateways.verifyCryptoBot("tok", '{"x":1}', gateways.cryptobotSignature("tok", raw)), false, "exige el cuerpo crudo (Buffer)");
+});
+
+test("pedidos por Telegram: al entregar o rechazar se encola el aviso en su canal (con el enlace solo al dueño), una sola vez", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({ lang: "en" })).json()).order;
+  assert.equal((await s.db.collection("outbox").find({}).toArray()).length, 0, "nada hasta que se paga");
+  await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm }); // repetir no duplica
+  let box = await s.db.collection("outbox").find({}).toArray();
+  assert.equal(box.length, 1); assert.equal(box[0].channel, "telegram"); assert.equal(box[0].to, "111"); assert.equal(box[0].lang, "en");
+  const sub = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  assert.ok(box[0].text.includes(`/s/${sub.sub_token}`) && /payment confirmed/.test(box[0].text));
+  // mantener → "renovada"
+  const o2 = (await (await s.order({ subscription_id: sub.id, renew_mode: "keep" })).json()).order;
+  await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm });
+  box = await s.db.collection("outbox").find({}).toArray(); assert.equal(box.length, 2);
+  assert.ok(/renewed|renovad/.test(box[1].text) && !box[1].text.includes("/s/"), "al renovar no se reenvía el enlace");
+  // rechazo con motivo
+  const o3 = (await (await s.order({})).json()).order;
+  await s.call(`/api/payments/${o3.id}/reject`, { method: "POST", token: adm, body: { reason: "monto incorrecto" } });
+  box = await s.db.collection("outbox").find({}).toArray(); assert.equal(box.length, 3);
+  assert.ok(box[2].text.includes("monto incorrecto"));
+  // una orden que no viene de un bot no genera aviso
+  const o4 = (await (await s.order({ source: "web" })).json()).order;
+  await s.call(`/api/payments/${o4.id}/confirm`, { method: "POST", token: adm });
+  assert.equal((await s.db.collection("outbox").find({}).toArray()).length, 3);
+});
+
+test("API de bots: países vendibles y enlace propio (solo el dueño, nunca revocadas)", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const cj = await (await s.bot("/api/bot/countries")).json();
+  assert.ok(cj.countries.length > 10 && cj.countries.every((c) => c.code && c.currency));
+  const o = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o.id}/confirm`, { method: "POST", token: adm });
+  const sub = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  const ok = await (await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=111`)).json();
+  assert.equal(ok.url, `${s.cfg.publicBaseUrl}/s/${sub.sub_token}`);
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=222`)).status, 404, "otro usuario no puede verlo");
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link`)).status, 400, "sin contacto");
+  await s.db.collection("subscriptions").updateOne({ id: sub.id }, { $set: { status: "revoked" } });
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=111`)).status, 404);
 });
