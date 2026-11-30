@@ -8,6 +8,7 @@ const { managementRouter } = require("./routes/management");
 const { remnaRouter } = require("./routes/remna");
 const { webhooksRouter } = require("./routes/webhooks");
 const { botRouter } = require("./routes/bot");
+const { notificationsRouter } = require("./routes/notifications");
 const { paymentsRouter } = require("./routes/payments");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
@@ -24,6 +25,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
+    app.use(notificationsRouter({ db, cfg, fetchImpl }));
     app.use(botRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(paymentsRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
   }

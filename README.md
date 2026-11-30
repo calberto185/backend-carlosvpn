@@ -158,3 +158,24 @@ Desde el panel web (Servidores → "+ Nuevo servidor"), solo el rol **admin** pu
 - En producción la URL de la API debe ser `https://` y no puede apuntar a direcciones internas (localhost, redes privadas). `ALLOW_INSECURE_PANEL_URLS=1` lo desactiva (solo desarrollo).
 - Proveedores: `remnawave` disponible. `pasarguard` y `sui` figuran como "próximamente" (falta su adaptador).
 - La CLI (`panel:add`, `panel:set-token`) sigue funcionando como respaldo.
+
+## Renovar o suscripción nueva (bots y web)
+Al crear una orden (`POST /api/bot/orders`, o `POST /api/payments` desde el panel) se indica `renew_mode`:
+- `new` (por defecto sin `subscription_id`): se crea una suscripción más; las existentes no se tocan.
+- `keep` + `subscription_id`: **mantener** — se suman los días del plan a esa suscripción (mismo enlace y dispositivos).
+- `replace` + `subscription_id`: **renovar con una nueva** — se crea una suscripción nueva (el cliente recibe el enlace nuevo) y la anterior queda `revoked`: deja de servirse en `/s/<token>`, el usuario se desactiva en el panel y su enlace directo se rota. No se puede reactivar ni extender.
+- Un `subscription_id` sin `renew_mode` equivale a `keep`. La suscripción debe pertenecer al cliente y no estar revocada.
+- Si la entrega falla a medias (por ejemplo, el panel de la suscripción anterior no responde), la orden queda `fulfillment: failed`; al reintentar **no se crea otra suscripción nueva**, solo se repite la revocación.
+
+`GET /api/bot/subscriptions?telegram_id=…` (o `whatsapp=`, `email=`) devuelve las suscripciones no revocadas del cliente (`id, label, status, expires_at, plan_id, plan_name`), **sin enlaces**, para que el bot pregunte "¿mantener o renovar con una nueva?".
+- En `replace`, los **días que le quedaban a la suscripción anterior se suman** a la nueva (plan + restantes, redondeo hacia arriba); si la anterior ya había vencido no se traslada nada. El vencimiento nuevo se crea ya completo en el panel y en la base de datos, y la orden guarda `carryover_days`.
+
+## Vencimientos, gracia y avisos
+
+- **Vencimiento real** (`expires_at`) es lo que ve el cliente. El servicio funciona hasta `expires_at + GRACE_DAYS` (por defecto 3): el enlace `/s/<token>` sigue sirviendo y en el panel VPN el usuario queda con ese vencimiento ampliado.
+- **Suspensión automática**: cada `LIFECYCLE_INTERVAL_MIN` minutos (60) se suspenden las suscripciones cuya gracia terminó (`suspended_reason: "expired"`, también en el panel VPN). No se borra nada.
+- **Reactivación**: pagar (renovación "mantener") o usar *Extender* en el panel reactiva sola una suscripción suspendida por vencida y sincroniza el vencimiento con el panel VPN. Una suspensión **manual** del admin se respeta.
+- **Avisos** (`NOTIFY_DAYS`, por defecto `3,2,1,-1,-2,-3`): se encolan en `outbox`, uno por canal que tenga el cliente (Telegram, WhatsApp, correo), en su idioma, una sola vez por ciclo de vencimiento. Un aviso atrasado más de 36 h se descarta.
+- **Correo**: SMTP por variables `SMTP_*`; sin configurar, quedan en cola. **Bots**: `POST /api/bot/outbox/claim {channel, limit}` devuelve avisos (arrendamiento de 5 min) y `POST /api/bot/outbox/:id/ack {ok, error?, permanent?}` confirma; hasta 5 intentos.
+- **Panel**: pantalla *Avisos* (permiso `notifications`): ver la cola, reintentar fallidos y *Ejecutar ahora*.
+- Tras cambiar variables hay que **recrear** el contenedor (reiniciar no relee el `.env`).

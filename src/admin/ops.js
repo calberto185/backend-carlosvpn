@@ -1,3 +1,4 @@
+const { phase } = require("../lib/lifecycle");
 // Operaciones de administración sobre MongoDB. Las usa la CLI hoy y el panel de gestión mañana.
 const crypto = require("crypto");
 const { generateSubToken, isValidSubToken } = require("../lib/token");
@@ -50,19 +51,24 @@ async function listSubscriptions(db) {
   return db.collection("subscriptions").find({}).toArray();
 }
 
-async function setSubscriptionStatus(db, token, status) {
+async function setSubscriptionStatus(db, token, status, reason) {
   if (!isValidSubToken(token)) throw err("token inválido");
   if (!["active", "suspended"].includes(status)) throw err("estado inválido");
-  const r = await db.collection("subscriptions").updateOne({ sub_token: token }, { $set: { status } });
+  const cur = await db.collection("subscriptions").findOne({ sub_token: token });
+  if (cur && cur.status === "revoked") throw err("Esta suscripción fue revocada y no se puede reactivar");
+  const r = await db.collection("subscriptions").updateOne({ sub_token: token }, { $set: { status, suspended_reason: status === "suspended" ? reason || "manual" : null } });
   if (!r.matchedCount) throw err("No existe esa suscripción");
   return true;
 }
 
 const getSubscriptionById = (db, id) => db.collection("subscriptions").findOne({ id });
 
-async function setStatusById(db, id, status) {
+// reason (solo al suspender): "manual" (admin) o "expired" (el sistema, al terminar la gracia). Solo "expired" se reactiva al pagar.
+async function setStatusById(db, id, status, reason) {
   if (!["active", "suspended"].includes(status)) throw err("estado inválido");
-  const r = await db.collection("subscriptions").updateOne({ id }, { $set: { status } });
+  const cur = await getSubscriptionById(db, id);
+  if (cur && cur.status === "revoked") throw err("Esta suscripción fue revocada y no se puede reactivar");
+  const r = await db.collection("subscriptions").updateOne({ id }, { $set: { status, suspended_reason: status === "suspended" ? reason || "manual" : null } });
   if (!r.matchedCount) throw err("No existe esa suscripción");
   return getSubscriptionById(db, id);
 }
@@ -73,17 +79,23 @@ async function extendSubscription(db, id, days) {
   if (!Number.isInteger(d) || d < 1 || d > 3650) throw err("days debe ser un entero entre 1 y 3650");
   const s = await getSubscriptionById(db, id);
   if (!s) throw err("No existe esa suscripción");
+  if (s.status === "revoked") throw err("Esta suscripción fue revocada y no se puede extender");
   const base = Math.max(Date.now(), new Date(s.expires_at).getTime() || 0);
   const expires_at = new Date(base + d * 864e5).toISOString();
-  await db.collection("subscriptions").updateOne({ id }, { $set: { expires_at } });
-  return getSubscriptionById(db, id);
+  const set = { expires_at };
+  // Si el sistema la suspendió por vencida, renovar la reactiva sola. Una suspensión manual del admin se respeta.
+  const reactivated = s.status === "suspended" && s.suspended_reason === "expired";
+  if (reactivated) { set.status = "active"; set.suspended_reason = null; }
+  await db.collection("subscriptions").updateOne({ id }, { $set: set });
+  const out = await getSubscriptionById(db, id);
+  return Object.defineProperty(out, "reactivated", { value: reactivated, enumerable: false });
 }
 
 // Vista segura para la API: nunca expone short_uuid de los paneles; el enlace completo solo en el detalle.
-function presentSubscription(s, { publicBaseUrl, full = false }) {
+function presentSubscription(s, { publicBaseUrl, full = false, cfg } = {}) {
   const out = {
-    id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, language: s.language || null,
-    plan_id: s.plan_id || null, panels: (s.accounts || []).map((a) => a.panel_id), createdAt: s.createdAt,
+    id: s.id, label: s.label || "", status: s.status, suspended_reason: s.suspended_reason || null, phase: phase(cfg, s), expires_at: s.expires_at, language: s.language || null,
+    plan_id: s.plan_id || null, client_id: s.client_id || null, replaced_by: s.replaced_by || null, panels: (s.accounts || []).map((a) => a.panel_id), createdAt: s.createdAt,
     token_prefix: String(s.sub_token || "").slice(0, 6),
   };
   if (full) out.url = `${publicBaseUrl}/s/${s.sub_token}`;

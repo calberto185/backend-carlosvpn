@@ -54,7 +54,7 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     const out = await remna.provisionFromPlan(db, cfg, { plan_id: b.plan_id, label: b.label, language: b.language, email: b.email, telegram_id: b.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
     if (b.client_id) await clients.linkSubscription(db, b.client_id, out.doc.id);
     await audit(db, req, "subscription_provision", out.doc.id, { plan_id: b.plan_id, client_id: b.client_id || null });
-    res.status(201).json({ subscription: ops.presentSubscription(out.doc, { publicBaseUrl: cfg.publicBaseUrl, full: true }) });
+    res.status(201).json({ subscription: ops.presentSubscription(out.doc, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) });
   }));
 
   r.post("/api/subscriptions/:id/reset-traffic", requirePerm("subscriptions", "update"), guarded(async (req, res) => {

@@ -1,3 +1,10 @@
+// "3,2,1,-1,-2,-3" → [3,2,1,-1,-2,-3]; ignora lo que no sea un entero en [-60, 60].
+function parseDays(v, def) {
+  if (v === undefined || String(v).trim() === "") return def;
+  const l = [...new Set(String(v).split(/[\s,;]+/).filter(Boolean).map(Number))].filter((n) => Number.isInteger(n) && Math.abs(n) <= 60);
+  return l.length ? l : def;
+}
+
 // Lee la configuración del entorno. Falla pronto si falta algo crítico.
 function load(env = process.env) {
   const num = (v, d) => (v === undefined || v === "" ? d : Number(v));
@@ -23,6 +30,13 @@ function load(env = process.env) {
     nowpayments: { apiKey: String(env.NOWPAYMENTS_API_KEY || "").trim(), ipnSecret: String(env.NOWPAYMENTS_IPN_SECRET || "").trim() },
     cryptobot: { token: String(env.CRYPTOBOT_API_TOKEN || "").trim() },
     allowInsecurePanelUrls: env.ALLOW_INSECURE_PANEL_URLS === "1", // solo desarrollo: permite http:// y direcciones internas en la URL de la API de un panel
+    // Ciclo de vida: días de gracia tras vencer (el servicio sigue activo) y avisos (días respecto al vencimiento: 3 = faltan 3, -1 = venció hace 1).
+    graceDays: Math.max(0, Math.min(30, Math.trunc(num(env.GRACE_DAYS, 3)) || 0)),
+    notifyDays: parseDays(env.NOTIFY_DAYS, [3, 2, 1, -1, -2, -3]),
+    lifecycleIntervalMin: Math.max(1, num(env.LIFECYCLE_INTERVAL_MIN, 60)),
+    lifecycleEnabled: String(env.LIFECYCLE || "on").toLowerCase() !== "off",
+    renewUrl: httpUrl(env.RENEW_URL), // enlace que aparece en los avisos para renovar (si falta, se usa SUPPORT_URL o un texto genérico)
+    smtp: { host: String(env.SMTP_HOST || "").trim(), port: num(env.SMTP_PORT, 587), secure: String(env.SMTP_SECURE || "") === "1", user: String(env.SMTP_USER || "").trim(), pass: String(env.SMTP_PASS || ""), from: String(env.SMTP_FROM || "").trim() },
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
   return cfg;
@@ -34,4 +48,4 @@ function assertProduction(cfg) {
   }
 }
 
-module.exports = { load, assertProduction };
+module.exports = { load, assertProduction, parseDays };

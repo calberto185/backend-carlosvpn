@@ -124,7 +124,8 @@ test("suspender/reanudar/extender se propagan al panel; si el panel falla, lo lo
   await s.call(`/api/subscriptions/${doc.id}/resume`, { method: "POST", token: mgr });
   assert.equal([...stub.users.values()][0].status, "ACTIVE");
   r = await (await s.call(`/api/subscriptions/${doc.id}/extend`, { method: "POST", token: mgr, body: { days: 10 } })).json();
-  assert.deepEqual(stub.log.filter((l) => l.url.endsWith("/actions/extend")).pop().body, { days: 10 });
+  const sub = await s.db.collection("subscriptions").findOne({ id: doc.id });
+  assert.equal(new Date([...stub.users.values()][0].expireAt).toISOString(), sub.expires_at);
   assert.ok(r.panel_sync[0].ok);
   // panel sin token → se aplica local y se informa
   await s.db.collection("panels").updateOne({ id: "rw1" }, { $set: { api_token: "" } });

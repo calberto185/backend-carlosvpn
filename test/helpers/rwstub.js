@@ -33,6 +33,11 @@ async function stubPanel(t, { failCreate: failInit = false, token = TOKEN } = {}
         if (m[2] === "revoke") x.shortUuid = "nuevoShort" + x.id + "xxxxxxxx";
         return send(res, 200, { response: x });
       }
+      if (req.method === "PATCH" && p === "/api/users") {
+        const x = [...users.values()].find((q) => q.id === body.id || q.username === body.username); if (!x) return send(res, 404, { message: "nope" });
+        Object.assign(x, body); if (body.expireAt && new Date(body.expireAt) > new Date() && x.status === "EXPIRED") x.status = "ACTIVE";
+        return send(res, 200, { response: x });
+      }
       if (req.method === "DELETE" && (m = p.match(/^\/api\/users\/(\d+)$/))) { for (const [k, v] of users) if (v.id === Number(m[1])) users.delete(k); return send(res, 200, { response: { isDeleted: true } }); }
       if (req.method === "GET" && (m = p.match(/^\/api\/hwid\/devices\/(\d+)$/))) return send(res, 200, { response: { total: 1, devices: [{ hwid: "HW-1", userId: Number(m[1]), platform: "android", osVersion: "14", deviceModel: "Pixel", createdAt: "2026-01-01T00:00:00.000Z" }] } });
       if (req.method === "POST" && p === "/api/hwid/devices/delete") return send(res, 200, { response: { total: 0, devices: [] } });

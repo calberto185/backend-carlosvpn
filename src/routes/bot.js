@@ -6,10 +6,12 @@ const express = require("express");
 const plans = require("../admin/plans");
 const countries = require("../admin/countries");
 const ops = require("../admin/ops");
+const clients = require("../admin/clients");
 const methods = require("../payments/methods");
 const payments = require("../payments/service");
 const { normalize } = require("../i18n");
 const { audit } = require("../lib/audit");
+const notify = require("../notify/service");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -36,6 +38,7 @@ function botRouter({ db, cfg, fetchImpl }) {
       method: { id: p.method_id, type: p.method_type, name: payments.pick(p.method_snapshot.names, lang), instructions: payments.pick(p.method_snapshot.instructions, lang), details: p.method_snapshot.details },
       automatic: methods.isGateway(p.method_type), payment_url: p.gateway ? p.gateway.url : null, expires_at: p.expires_at, reference: p.reference || "",
       reject_reason: p.reject_reason || "", subscription_url: null, subscription_id: p.subscription_id || null,
+      renew_mode: p.renew_mode || (p.subscription_id ? "keep" : "new"), replaces_subscription_id: p.replaces_subscription_id || null, carryover_days: p.carryover_days || 0,
     };
     if (p.fulfillment === "done" && p.subscription_id) {
       const s = await ops.getSubscriptionById(db, p.subscription_id);
@@ -43,6 +46,30 @@ function botRouter({ db, cfg, fetchImpl }) {
     }
     return out;
   };
+
+  // Avisos pendientes para un canal: el bot los reclama, los envía y confirma. Si no confirma, se reintentan solos.
+  r.post("/api/bot/outbox/claim", wrap(async (req, res) => {
+    const b = req.body || {};
+    res.json({ items: await notify.claim(db, { channel: b.channel, limit: b.limit }) });
+  }));
+  r.post("/api/bot/outbox/:id/ack", wrap(async (req, res) => {
+    const b = req.body || {};
+    const d = await notify.ack(db, req.params.id, { ok: b.ok === true, error: b.error, permanent: b.permanent === true });
+    res.json({ id: d.id, state: d.state });
+  }));
+
+  // Suscripciones de un cliente (por su contacto), para que el bot ofrezca "mantener" o "nueva". Nunca incluye el enlace.
+  r.get("/api/bot/subscriptions", wrap(async (req, res) => {
+    const q = req.query;
+    const found = await payments.findClient(db, { client: { telegram_id: q.telegram_id, whatsapp: q.whatsapp, email: q.email } });
+    if (!found.client) return res.json({ client: null, subscriptions: [] });
+    const lang = langOf(req);
+    const names = new Map((await plans.listPlans(db)).map((p) => [p.id, p.names]));
+    const subs = (await clients.clientSubscriptions(db, found.client.id)).filter((s) => s.status !== "revoked")
+      .sort((a, b) => new Date(b.expires_at) - new Date(a.expires_at))
+      .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
+    res.json({ client: { id: found.client.id, name: found.client.name }, subscriptions: subs });
+  }));
 
   // Catálogo para un país: planes con su precio local y los métodos que se pueden usar ahí.
   r.get("/api/bot/catalog", wrap(async (req, res) => {
@@ -68,7 +95,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const b = req.body || {};
     const src = ["telegram", "whatsapp", "web"].includes(b.source) ? b.source : "directo";
     const p = await payments.createOrder(db, cfg, {
-      plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, lang: b.lang, note: b.note,
+      plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note,
     }, { source: src, fetchImpl });
     await audit(db, req, "payment_create", p.id, { source: src, method: p.method_id, plan: p.plan_id });
     res.status(201).json({ order: await orderView(p, langOf(req)) });
