@@ -4,6 +4,7 @@ const { createApp } = require("./app");
 const { createRepo } = require("./repo");
 const { createRegistry } = require("./providers");
 const { seedRoles } = require("./auth/roles");
+const { startRunner } = require("./notify/runner");
 const { seedCountries } = require("./admin/countries");
 
 async function main() {
@@ -30,9 +31,13 @@ async function main() {
   await db.collection("payments").createIndex({ gateway_ref: 1 }, { sparse: true });
   await db.collection("payments").createIndex({ client_id: 1, createdAt: -1 });
   await db.collection("payments").createIndex({ state: 1, createdAt: -1 });
+  await db.collection("outbox").createIndex({ key: 1 }, { unique: true });
+  await db.collection("outbox").createIndex({ channel: 1, state: 1, createdAt: 1 });
+  await db.collection("subscriptions").createIndex({ expires_at: 1 });
   await seedCountries(db); // catálogo mundial; lo editado no se pisa
   await seedRoles(db); // crea admin/manager/support si faltan y añade pantallas nuevas sin tocar lo editado
   const app = createApp({ repo: createRepo(db), providers: createRegistry(), cfg, db });
+  startRunner(db, cfg);
   app.listen(cfg.port, () => console.log(`${cfg.brandName} backend en :${cfg.port}`));
 }
 main().catch((e) => { console.error(e); process.exit(1); });

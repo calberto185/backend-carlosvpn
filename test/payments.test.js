@@ -237,10 +237,127 @@ test("renovación: una orden con subscription_id extiende la suscripción y la d
   assert.equal((await s.db.collection("subscriptions").find({}).toArray()).length, 1);
   const after = new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime();
   assert.ok(Math.abs(after - before - 30 * 864e5) < 5000, "suma 30 días");
-  assert.ok(s.stub.log.some((l) => /\/actions\/extend$/.test(l.url)), "se propagó al panel");
+  const pu = [...s.stub.users.values()][0];
+  assert.ok(s.stub.log.some((l) => l.method === "PATCH" && l.url === "/api/users"), "se propagó al panel (vencimiento absoluto)");
+  assert.equal(new Date(pu.expireAt).getTime(), new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime() + (s.cfg ? s.cfg.graceDays || 0 : 0) * 864e5, "el panel queda en vencimiento real + gracia");
   // una suscripción de otro cliente no se puede renovar
   const other = await s.order({ client: { name: "Ana", telegram_id: 222 }, subscription_id: sub.id });
   assert.equal(other.status, 400); assert.match((await other.json()).message, /no pertenece/);
+});
+
+test("modo \"replace\": se crea una suscripción nueva, la anterior queda revocada (aquí y en el panel) y no se puede reactivar ni extender", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order;
+  await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const A = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  const r = await s.order({ subscription_id: A.id, renew_mode: "replace" }); assert.equal(r.status, 201);
+  const o2 = (await r.json()).order; assert.equal(o2.renew_mode, "replace"); assert.equal(o2.replaces_subscription_id, A.id);
+  s.stub.log.length = 0;
+  const conf = await (await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm })).json();
+  assert.equal(conf.payment.fulfillment, "done");
+  const subs = await s.db.collection("subscriptions").find({}).toArray();
+  assert.equal(subs.length, 2); const B = subs.find((x) => x.id !== A.id);
+  assert.notEqual(B.sub_token, A.sub_token); assert.equal(B.client_id, A.client_id, "la nueva queda ligada al mismo cliente");
+  const listed = (await (await s.call("/api/subscriptions", { token: adm })).json()).subscriptions;
+  assert.ok(listed.every((x) => x.client_id === A.client_id), "la API de suscripciones expone client_id (el panel lo usa para ofrecer renovar)");
+  assert.equal(listed.find((x) => x.id === A.id).status, "revoked");
+  // los días que le quedaban a la anterior (30 del primer pago) se suman a los 30 de la nueva: ~60
+  const dayz = (x) => (new Date(x.expires_at).getTime() - Date.now()) / 864e5;
+  assert.ok(Math.abs(dayz(B) - 60) < 1.1, `la nueva trae plan + restantes: ${dayz(B)}`);
+  assert.equal(conf.payment.carryover_days, 30); assert.equal((await (await s.bot(`/api/bot/orders/${o2.id}`)).json()).order.carryover_days, 30);
+  const newUser = [...s.stub.users.values()].find((u) => u.id !== 1);
+  assert.ok(Math.abs(new Date(newUser.expireAt) - new Date(B.expires_at)) < 1000, "el panel recibe el mismo vencimiento (no solo la base de datos)");
+  const oldA = subs.find((x) => x.id === A.id);
+  assert.deepEqual([oldA.status, oldA.replaced_by], ["revoked", B.id]);
+  assert.ok(s.stub.log.some((l) => /\/actions\/disable$/.test(l.url)), "el usuario anterior se desactivó en el panel");
+  assert.ok(s.stub.log.some((l) => /\/actions\/revoke$/.test(l.url)), "y su enlace directo se rotó");
+  assert.equal(s.stub.users.size, 2);
+  const view = (await (await s.bot(`/api/bot/orders/${o2.id}`)).json()).order;
+  assert.equal(view.subscription_url, `https://vpn.carlosvm.me/s/${B.sub_token}`, "el cliente recibe el enlace NUEVO");
+  assert.ok(!JSON.stringify(view).includes(A.sub_token));
+  await assert.rejects(ops.extendSubscription(s.db, A.id, 30), /revocada/);
+  await assert.rejects(ops.setStatusById(s.db, A.id, "active"), /revocada/);
+  await assert.rejects(ops.setSubscriptionStatus(s.db, A.sub_token, "active"), /revocada/);
+  assert.equal((await s.call(`/api/subscriptions/${A.id}/resume`, { method: "POST", token: adm })).status, 400);
+  const again = await s.order({ subscription_id: A.id, renew_mode: "keep" }); assert.equal(again.status, 400); assert.match((await again.json()).message, /revocada/);
+});
+
+test("replace: si la suscripción anterior ya venció, no se traslada nada (solo los días del plan)", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const A = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  await s.db.collection("subscriptions").updateOne({ id: A.id }, { $set: { expires_at: new Date(Date.now() - 5 * 864e5).toISOString() } });
+  const o2 = (await (await s.order({ subscription_id: A.id, renew_mode: "replace" })).json()).order;
+  const conf = await (await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm })).json();
+  assert.equal(conf.payment.carryover_days, 0);
+  const B = (await s.db.collection("subscriptions").find({}).toArray()).find((x) => x.id !== A.id);
+  assert.ok(Math.abs((new Date(B.expires_at) - Date.now()) / 864e5 - 30) < 1.1, "solo 30 días");
+});
+
+test("modo \"keep\" explícito, y el modo \"new\" crea una suscripción más sin tocar las existentes", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const A = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  const k = (await (await s.order({ subscription_id: A.id, renew_mode: "keep" })).json()).order; assert.equal(k.renew_mode, "keep");
+  await s.call(`/api/payments/${k.id}/confirm`, { method: "POST", token: adm });
+  assert.equal((await s.db.collection("subscriptions").find({}).toArray()).length, 1, "keep no crea otra");
+  const n = (await (await s.order({ renew_mode: "new" })).json()).order; assert.equal(n.renew_mode, "new");
+  await s.call(`/api/payments/${n.id}/confirm`, { method: "POST", token: adm });
+  const all = await s.db.collection("subscriptions").find({}).toArray();
+  assert.equal(all.length, 2); assert.ok(all.every((x) => x.status === "active"), "ninguna se revoca");
+});
+
+test("modos: validaciones (sin subscription_id, mezcla, modo inválido, suscripción ajena)", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const A = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  for (const [b, why] of [[{ renew_mode: "replace" }, "replace sin suscripción"], [{ renew_mode: "keep" }, "keep sin suscripción"], [{ renew_mode: "new", subscription_id: A.id }, "new con suscripción"], [{ renew_mode: "otro", subscription_id: A.id }, "modo inválido"], [{ renew_mode: "replace", subscription_id: A.id, client: { name: "Ana", telegram_id: 222 } }, "ajena"]]) {
+    assert.equal((await s.order(b)).status, 400, why);
+  }
+  assert.equal((await s.db.collection("payments").find({}).toArray()).length, 1, "ninguna orden inválida se guardó");
+});
+
+test("replace: si el panel de la suscripción anterior falla, la nueva NO se duplica al reintentar", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const A = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  // La suscripción anterior vive en OTRO panel (rw0) cuyo token guardado es incorrecto.
+  const T0 = "tok-rw0-1234567890abcd"; const stub0 = await stubPanel(t, { token: T0 });
+  stub0.users.set("u0", { id: 1, username: "u0", shortUuid: "oldshort1", status: "ACTIVE" });
+  await ops.addPanel(s.db, { id: "rw0", sub_url: "https://sub0.test" });
+  await remna.setPanelCredentials(s.db, s.cfg, "rw0", { api_url: stub0.url, api_token: "token-equivocado-123456" });
+  await s.db.collection("subscriptions").updateOne({ id: A.id }, { $set: { accounts: [{ panel_id: "rw0", short_uuid: "oldshort1", rw_username: "u0", status: "active" }] } });
+  const o2 = (await (await s.order({ subscription_id: A.id, renew_mode: "replace" })).json()).order;
+  const conf = await (await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm })).json();
+  assert.equal(conf.payment.state, "paid"); assert.equal(conf.payment.fulfillment, "failed"); assert.match(conf.payment.fulfillment_error, /rw0/);
+  const usersAfterFail = s.stub.users.size;
+  assert.equal((await s.db.collection("subscriptions").find({}).toArray()).length, 2, "la nueva ya existe");
+  assert.equal((await s.db.collection("subscriptions").findOne({ id: A.id })).status, "revoked", "aquí la anterior ya dejó de servirse");
+  // se corrige el token y se reintenta
+  await remna.setPanelCredentials(s.db, s.cfg, "rw0", { api_token: T0 });
+  const retry = await (await s.call(`/api/payments/${o2.id}/retry`, { method: "POST", token: adm })).json();
+  assert.equal(retry.payment.fulfillment, "done");
+  assert.equal((await s.db.collection("subscriptions").find({}).toArray()).length, 2, "no se creó una tercera");
+  assert.equal(s.stub.users.size, usersAfterFail, "ni un usuario más en el panel");
+  assert.equal(stub0.users.get("u0").status, "DISABLED", "el usuario anterior quedó desactivado");
+  assert.notEqual(stub0.users.get("u0").shortUuid, "oldshort1", "y su enlace rotado");
+});
+
+test("API de bots: suscripciones del cliente por contacto (sin enlaces ni revocadas), y clave obligatoria", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  const o2 = (await (await s.order({ renew_mode: "new" })).json()).order; await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm });
+  const subs = await s.db.collection("subscriptions").find({}).toArray();
+  const txt = await (await s.bot("/api/bot/subscriptions?telegram_id=111&lang=es")).text(); const j = JSON.parse(txt);
+  assert.equal(j.subscriptions.length, 2);
+  assert.deepEqual(Object.keys(j.subscriptions[0]).sort(), ["expires_at", "id", "label", "phase", "plan_id", "plan_name", "status"]);
+  assert.equal(j.subscriptions[0].plan_name, "Mensual");
+  for (const x of subs) assert.ok(!txt.includes(x.sub_token) && !txt.includes("/s/"), "nunca devuelve el enlace");
+  await s.db.collection("subscriptions").updateOne({ id: subs[0].id }, { $set: { status: "revoked" } });
+  assert.equal((await (await s.bot("/api/bot/subscriptions?telegram_id=111")).json()).subscriptions.length, 1, "las revocadas no se ofrecen");
+  const none = await (await s.bot("/api/bot/subscriptions?telegram_id=999")).json(); assert.deepEqual(none, { client: null, subscriptions: [] });
+  assert.equal((await s.bot("/api/bot/subscriptions")).status, 400, "sin contacto");
+  assert.equal((await s.call("/api/bot/subscriptions?telegram_id=111")).status, 401, "sin clave de servicio");
 });
 
 test("validaciones de la orden: plan inactivo, método fuera de país, cliente bloqueado, plan sin precio, sin contacto", async (t) => {
@@ -400,4 +517,44 @@ test("firmas: NOWPayments ordena las claves recursivamente; CryptoBot usa SHA256
   assert.equal(gateways.verifyCryptoBot("tok", Buffer.from('{"x":2}'), gateways.cryptobotSignature("tok", raw)), false);
   assert.equal(gateways.verifyCryptoBot("", raw, "aa"), false);
   assert.equal(gateways.verifyCryptoBot("tok", '{"x":1}', gateways.cryptobotSignature("tok", raw)), false, "exige el cuerpo crudo (Buffer)");
+});
+
+test("pedidos por Telegram: al entregar o rechazar se encola el aviso en su canal (con el enlace solo al dueño), una sola vez", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const o1 = (await (await s.order({ lang: "en" })).json()).order;
+  assert.equal((await s.db.collection("outbox").find({}).toArray()).length, 0, "nada hasta que se paga");
+  await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm });
+  await s.call(`/api/payments/${o1.id}/confirm`, { method: "POST", token: adm }); // repetir no duplica
+  let box = await s.db.collection("outbox").find({}).toArray();
+  assert.equal(box.length, 1); assert.equal(box[0].channel, "telegram"); assert.equal(box[0].to, "111"); assert.equal(box[0].lang, "en");
+  const sub = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  assert.ok(box[0].text.includes(`/s/${sub.sub_token}`) && /payment confirmed/.test(box[0].text));
+  // mantener → "renovada"
+  const o2 = (await (await s.order({ subscription_id: sub.id, renew_mode: "keep" })).json()).order;
+  await s.call(`/api/payments/${o2.id}/confirm`, { method: "POST", token: adm });
+  box = await s.db.collection("outbox").find({}).toArray(); assert.equal(box.length, 2);
+  assert.ok(/renewed|renovad/.test(box[1].text) && !box[1].text.includes("/s/"), "al renovar no se reenvía el enlace");
+  // rechazo con motivo
+  const o3 = (await (await s.order({})).json()).order;
+  await s.call(`/api/payments/${o3.id}/reject`, { method: "POST", token: adm, body: { reason: "monto incorrecto" } });
+  box = await s.db.collection("outbox").find({}).toArray(); assert.equal(box.length, 3);
+  assert.ok(box[2].text.includes("monto incorrecto"));
+  // una orden que no viene de un bot no genera aviso
+  const o4 = (await (await s.order({ source: "web" })).json()).order;
+  await s.call(`/api/payments/${o4.id}/confirm`, { method: "POST", token: adm });
+  assert.equal((await s.db.collection("outbox").find({}).toArray()).length, 3);
+});
+
+test("API de bots: países vendibles y enlace propio (solo el dueño, nunca revocadas)", async (t) => {
+  const s = await boot(t); const adm = await s.login("admin@test.com");
+  const cj = await (await s.bot("/api/bot/countries")).json();
+  assert.ok(cj.countries.length > 10 && cj.countries.every((c) => c.code && c.currency));
+  const o = (await (await s.order({})).json()).order; await s.call(`/api/payments/${o.id}/confirm`, { method: "POST", token: adm });
+  const sub = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  const ok = await (await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=111`)).json();
+  assert.equal(ok.url, `${s.cfg.publicBaseUrl}/s/${sub.sub_token}`);
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=222`)).status, 404, "otro usuario no puede verlo");
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link`)).status, 400, "sin contacto");
+  await s.db.collection("subscriptions").updateOne({ id: sub.id }, { $set: { status: "revoked" } });
+  assert.equal((await s.bot(`/api/bot/subscriptions/${sub.id}/link?telegram_id=111`)).status, 404);
 });

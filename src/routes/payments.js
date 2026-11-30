@@ -60,7 +60,7 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
   // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
   r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {
     const b = req.body || {};
-    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, lang: b.lang, note: b.note }, { source: "directo", actor: actor(req), fetchImpl });
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note }, { source: "directo", actor: actor(req), fetchImpl });
     await audit(db, req, "payment_create", p.id, { method: p.method_id, plan: p.plan_id });
     let out = { payment: p };
     if (b.already_paid === true) {
@@ -76,7 +76,7 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
     res.json({ payment: payments.present(out.payment), fulfillment: out.fulfillment });
   }));
   r.post("/api/payments/:id/reject", requirePerm("payments", "update"), wrap(async (req, res) => {
-    const p = await payments.rejectPayment(db, req.params.id, { by: actor(req), reason: (req.body || {}).reason });
+    const p = await payments.rejectPayment(db, req.params.id, { by: actor(req), reason: (req.body || {}).reason, cfg });
     await audit(db, req, "payment_reject", p.id, { reason: p.reject_reason });
     res.json({ payment: payments.present(p) });
   }));

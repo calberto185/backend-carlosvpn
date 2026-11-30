@@ -17,7 +17,7 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(nex
 function managementRouter({ db, cfg, fetchImpl }) {
   const r = express.Router();
   const requirePerm = makeGuard(db);
-  const pres = (s, full) => ops.presentSubscription(s, { publicBaseUrl: cfg.publicBaseUrl, full });
+  const pres = (s, full) => ops.presentSubscription(s, { publicBaseUrl: cfg.publicBaseUrl, full, cfg });
 
   // --- Planes ---
   // ?country=PE añade display_price: el precio de ese país, o el base si no hay uno específico.
@@ -94,8 +94,9 @@ function managementRouter({ db, cfg, fetchImpl }) {
   }
   r.post("/api/subscriptions/:id/extend", requirePerm("subscriptions", "update"), wrap(async (req, res) => {
     const s = await ops.extendSubscription(db, req.params.id, (req.body || {}).days);
-    const panel_sync = await remna.propagate(db, cfg, s, "extend", { days: Number(req.body.days) }, { fetchImpl });
-    await audit(db, req, "subscription_extend", s.id, { days: Number(req.body.days), panel_sync });
+    const sync = await remna.syncExpiry(db, cfg, s, { reactivated: s.reactivated, fetchImpl });
+    const panel_sync = sync.results;
+    await audit(db, req, "subscription_extend", s.id, { days: Number(req.body.days), reactivated: !!s.reactivated, panel_sync });
     res.json({ subscription: pres(s, false), panel_sync });
   }));
 

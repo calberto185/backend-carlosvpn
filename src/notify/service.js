@@ -1,0 +1,128 @@
+// Avisos de vencimiento: se calculan por suscripción, se encolan por canal (telegram / whatsapp / email) y los bots o el
+// envío de correo los consumen. Una vez por ciclo de vencimiento y offset (clave única), aunque el proceso se repita o reinicie.
+const crypto = require("crypto");
+const { DAY, graceMs } = require("../lib/lifecycle");
+const { normalize } = require("../i18n");
+const { render, renderOrder } = require("./templates");
+
+const MAX_ATTEMPTS = 5, LEASE_MS = 5 * 60e3, STALE_SEND_MS = 36 * 3600e3, CHANNELS = ["telegram", "whatsapp", "email"];
+const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Offset k (días respecto al vencimiento: 3 = faltan 3; -1 = venció hace 1) que toca avisar ahora, o null.
+// Solo el más reciente cuyo momento ya llegó y que no es viejo (así, tras una caída no se mandan avisos atrasados en ráfaga).
+function dueOffset(cfg, sub, now = Date.now()) {
+  const exp = new Date(sub.expires_at).getTime();
+  if (!exp) return null;
+  const ok = sub.status === "active" || (sub.status === "suspended" && sub.suspended_reason === "expired");
+  if (!ok) return null;
+  let best = null;
+  for (const k of cfg.notifyDays || []) {
+    if (k > 0 && sub.status !== "active") continue;
+    const T = exp - k * DAY;
+    if (T > now || now - T > STALE_SEND_MS) continue;
+    if (!best || T > best.T) best = { k, T };
+  }
+  return best ? best.k : null;
+}
+
+function message(cfg, sub, client, k, now = Date.now()) {
+  const exp = new Date(sub.expires_at).getTime();
+  const lang = normalize(client.lang) || normalize(sub.language) || cfg.defaultLocale;
+  const grace = Math.round(graceMs(cfg) / DAY);
+  const kind = k > 0 ? "pre" : (-k >= grace ? "final" : "post");
+  const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName, label: sub.label || client.name || "VPN", date: day(exp), until: day(exp + graceMs(cfg)), n: Math.max(0, Math.ceil((exp - now) / DAY)) };
+  return { lang, ...render(lang, kind, vars, cfg.renewUrl || cfg.supportUrl) };
+}
+
+const contacts = (c) => [["telegram", c.telegram_id], ["whatsapp", c.whatsapp], ["email", c.email]].filter(([, v]) => v);
+
+async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
+  const maxK = Math.max(0, ...(cfg.notifyDays || [0])), span = (maxK + 2) * DAY, back = graceMs(cfg) + 3 * DAY;
+  const subs = await db.collection("subscriptions").find({ expires_at: { $gte: new Date(now - back).toISOString(), $lte: new Date(now + span).toISOString() } }).toArray();
+  const created = [];
+  for (const sub of subs) {
+    if (!sub.client_id) continue;
+    const k = dueOffset(cfg, sub, now);
+    if (k === null) continue;
+    const client = await db.collection("clients").findOne({ id: sub.client_id });
+    if (!client || client.state === "bloqueado") continue;
+    const msg = message(cfg, sub, client, k, now);
+    const base = `${sub.id}|${sub.expires_at}|${k}`;
+    for (const [channel, to] of contacts(client)) {
+      const key = `${base}|${channel}`;
+      if (await db.collection("outbox").findOne({ key })) continue;
+      const doc = { id: crypto.randomUUID(), key, kind: "expiry", k, channel, to: String(to), lang: msg.lang, subject: msg.subject, text: msg.text, sub_id: sub.id, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
+      try { await db.collection("outbox").insertOne(doc); created.push(doc.id); } catch (e) { if (e && e.code !== 11000) throw e; } // 11000: otra instancia ya lo creó
+    }
+  }
+  return created;
+}
+
+// Avisa al cliente, por el canal por el que compró (telegram/whatsapp), que su pago se entregó o se rechazó. Una vez por orden y evento.
+async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } = {}) {
+  if (!payment || !["telegram", "whatsapp"].includes(payment.source)) return null;
+  const client = await db.collection("clients").findOne({ id: payment.client_id });
+  const to = client && (payment.source === "telegram" ? client.telegram_id : client.whatsapp);
+  if (!to) return null;
+  const key = `pay|${payment.id}|${event}`;
+  if (await db.collection("outbox").findOne({ key })) return null;
+  const lang = normalize(payment.lang) || normalize(client.lang) || cfg.defaultLocale;
+  const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName };
+  let kind = "rejected";
+  if (event === "delivered") {
+    const sub = payment.subscription_id && await db.collection("subscriptions").findOne({ id: payment.subscription_id });
+    if (!sub) return null;
+    kind = (payment.renew_mode || "new") === "keep" ? "renewed" : "delivered";
+    Object.assign(vars, { label: sub.label || client.name || "VPN", date: day(new Date(sub.expires_at).getTime()), url: `${cfg.publicBaseUrl}/s/${sub.sub_token}`, replaced: payment.renew_mode === "replace" });
+  } else vars.reason = payment.reject_reason || "";
+  const text = renderOrder(lang, kind, vars, cfg.renewUrl || cfg.supportUrl);
+  const doc = { id: crypto.randomUUID(), key, kind: "order_" + event, k: 0, channel: payment.source, to: String(to), lang, subject: "", text, sub_id: payment.subscription_id || null, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
+  try { await db.collection("outbox").insertOne(doc); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
+}
+
+// Un bot (o el envío de correo) reclama avisos de su canal. Reclamo atómico con arrendamiento: si no confirma, se reintenta.
+async function claim(db, { channel, limit = 20, now = Date.now() }) {
+  if (!CHANNELS.includes(channel)) throw Object.assign(new Error(`channel debe ser: ${CHANNELS.join(" | ")}`), { code: "VALIDATION" });
+  const lim = Math.max(1, Math.min(Number(limit) || 20, 100));
+  const rows = [...await db.collection("outbox").find({ channel, state: "pending" }).sort({ createdAt: 1 }).limit(lim).toArray(),
+    ...(await db.collection("outbox").find({ channel, state: "sending" }).limit(lim).toArray()).filter((d) => d.lease_until && d.lease_until < now)];
+  const out = [];
+  for (const d of rows) {
+    if (out.length >= lim) break;
+    if (d.attempts >= MAX_ATTEMPTS) { await db.collection("outbox").updateOne({ id: d.id, attempts: d.attempts }, { $set: { state: "failed", error: d.error || "demasiados intentos", updatedAt: new Date(now) } }); continue; }
+    const r = await db.collection("outbox").updateOne({ id: d.id, state: d.state, attempts: d.attempts }, { $set: { state: "sending", attempts: d.attempts + 1, lease_until: now + LEASE_MS, updatedAt: new Date(now) } });
+    if (r.matchedCount) out.push({ id: d.id, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text });
+  }
+  return out;
+}
+
+// ok:true → enviado. ok:false → vuelve a la cola (o falla si es permanente: p. ej. el usuario bloqueó al bot).
+async function ack(db, id, { ok, error = "", permanent = false, now = Date.now() }) {
+  const d = await db.collection("outbox").findOne({ id });
+  if (!d) throw Object.assign(new Error("No existe ese aviso"), { code: "VALIDATION" });
+  if (d.state === "sent") return d;
+  const set = ok ? { state: "sent", sent_at: new Date(now), error: "" } : { state: permanent || d.attempts >= MAX_ATTEMPTS ? "failed" : "pending", error: String(error).slice(0, 300) };
+  await db.collection("outbox").updateOne({ id }, { $set: { ...set, lease_until: null, updatedAt: new Date(now) } });
+  return db.collection("outbox").findOne({ id });
+}
+
+// Lo pendiente que ya no sirve (más de 36 h sin poder enviarse) se descarta para no avisar tarde con datos viejos.
+async function expireStale(db, { now = Date.now() } = {}) {
+  const rows = await db.collection("outbox").find({ state: "pending", createdAt: { $lt: new Date(now - STALE_SEND_MS) } }).toArray();
+  for (const d of rows) await db.collection("outbox").updateOne({ id: d.id, state: "pending" }, { $set: { state: "expired", updatedAt: new Date(now) } });
+  return rows.length;
+}
+
+const list = async (db, { state, channel, limit = 100 } = {}) => {
+  const f = {}; if (state) f.state = state; if (channel) f.channel = channel;
+  return (await db.collection("outbox").find(f).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 100, 500)).toArray()).map(({ _id, lease_until, ...x }) => x);
+};
+async function retry(db, id) {
+  const d = await db.collection("outbox").findOne({ id });
+  if (!d) throw Object.assign(new Error("No existe ese aviso"), { code: "VALIDATION" });
+  if (!["failed", "expired"].includes(d.state)) throw Object.assign(new Error("Solo se reintentan avisos fallidos o descartados"), { code: "VALIDATION" });
+  await db.collection("outbox").updateOne({ id }, { $set: { state: "pending", attempts: 0, error: "", createdAt: new Date(), updatedAt: new Date() } });
+  return db.collection("outbox").findOne({ id });
+}
+
+module.exports = { enqueueOrderEvent, dueOffset, message, enqueueDue, claim, ack, expireStale, list, retry, CHANNELS, MAX_ATTEMPTS };

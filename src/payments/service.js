@@ -18,6 +18,8 @@ const { normalize } = require("../i18n");
 const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
 const money = (n) => Math.round(Number(n) * 100) / 100;
 const OPEN = ["pending", "verifying"];
+const notify = require("../notify/service");
+const RENEW_MODES = ["new", "keep", "replace"];
 
 const pick = (obj, lang, fallback = "es") => (obj && (obj[lang] || obj.en || obj[fallback] || obj[Object.keys(obj)[0]])) || "";
 
@@ -67,11 +69,18 @@ async function createOrder(db, cfg, input, ctx = {}) {
   const known = found.client;
   if (known && known.state === "bloqueado") throw err("Este cliente está bloqueado");
 
+  // Modo de la compra: "new" crea una suscripción más (no toca las demás); "keep" suma los días a la suscripción indicada
+  // (mismo enlace y dispositivos); "replace" crea una nueva y revoca la indicada. Con subscription_id y sin modo = "keep".
+  const mode = input.renew_mode || (input.subscription_id ? "keep" : "new");
+  if (!RENEW_MODES.includes(mode)) throw err(`renew_mode debe ser: ${RENEW_MODES.join(" | ")}`);
   let renew = null;
-  if (input.subscription_id) {
+  if (mode === "new") { if (input.subscription_id) throw err("renew_mode \"new\" no lleva subscription_id"); }
+  else {
+    if (!input.subscription_id) throw err(`renew_mode "${mode}" necesita subscription_id`);
     renew = await ops.getSubscriptionById(db, input.subscription_id);
     if (!renew) throw err("No existe esa suscripción");
     if (!known || renew.client_id !== known.id) throw err("Esa suscripción no pertenece a este cliente");
+    if (renew.status === "revoked") throw err("Esa suscripción ya fue revocada");
   }
 
   const price = automatic ? usdPrice(plan, country) : plans.priceFor(plan, country);
@@ -84,7 +93,7 @@ async function createOrder(db, cfg, input, ctx = {}) {
     country, amount: money(price.amount), currency: price.currency,
     method_id: method.id, method_type: method.type,
     method_snapshot: { names: method.names, details: method.details || {}, instructions: method.instructions || {} },
-    subscription_id: renew ? renew.id : null,
+    renew_mode: mode, subscription_id: mode === "keep" ? renew.id : null, replaces_subscription_id: mode === "replace" ? renew.id : null,
     state: "pending", fulfillment: "none", reference: "", evidence_url: "", note: String(input.note || "").slice(0, 500),
     lang, source: ctx.source || "directo", created_by: ctx.actor || null,
     expires_at: new Date(now.getTime() + (automatic ? 1 : cfg.paymentHoldHours || 24) * 3600e3),
@@ -131,7 +140,7 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
   return { payment: await getPayment(db, id), first, fulfillment: fulfilled };
 }
 
-async function rejectPayment(db, id, { by, reason } = {}) {
+async function rejectPayment(db, id, { by, reason, cfg } = {}) {
   const p = await getPayment(db, id);
   if (!p) throw err("No existe esa orden");
   const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, {
@@ -139,10 +148,25 @@ async function rejectPayment(db, id, { by, reason } = {}) {
     $push: { states: { state: "rejected", at: new Date(), by: by || "admin" } },
   });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
-  return getPayment(db, id);
+  const out = await getPayment(db, id);
+  if (cfg) { try { await notify.enqueueOrderEvent(db, cfg, out, "rejected"); } catch (e) { console.error("[notify] rechazo:", e.message); } }
+  return out;
 }
 
-// Entrega el servicio de una orden pagada: renueva la suscripción indicada o crea una nueva. Nunca lanza.
+// Revoca la suscripción anterior de un cliente que eligió "nueva suscripción": deja de servirse aquí al instante y en el
+// panel se desactiva el usuario y se rota su enlace directo. Se puede repetir sin efectos dobles (si el panel falló, se reintenta).
+async function revokeReplaced(db, cfg, oldId, newId, { fetchImpl } = {}) {
+  const old = await ops.getSubscriptionById(db, oldId);
+  if (!old || old.id === newId) return;
+  if (old.status !== "revoked") await db.collection("subscriptions").updateOne({ id: oldId }, { $set: { status: "revoked", revoked_at: new Date(), replaced_by: newId } });
+  const sync = await remna.propagate(db, cfg, old, "suspend", {}, { fetchImpl });
+  const rot = await remna.revokeAccounts(db, cfg, old, { fetchImpl });
+  const bad = [...sync, ...rot].find((x) => !x.ok && !x.skipped);
+  if (bad) throw new Error(`La suscripción nueva está lista, pero no se pudo revocar la anterior en el panel ${bad.panel_id}: ${bad.error}`);
+}
+
+// Entrega el servicio de una orden pagada según su modo (ver createOrder). Nunca lanza.
+// La suscripción nueva se anota en la orden apenas se crea: si el paso siguiente falla y se reintenta, no se crea otra.
 async function fulfill(db, cfg, id, { fetchImpl } = {}) {
   const claim = await db.collection("payments").updateOne({ id, state: "paid", fulfillment: { $in: ["none", "failed"] } }, { $set: { fulfillment: "processing", updatedAt: new Date() } });
   if (!claim.matchedCount) { const p = await getPayment(db, id); return { ok: !!p && p.fulfillment === "done", skipped: true, status: p && p.fulfillment }; }
@@ -150,17 +174,41 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
   try {
     const client = await clients.getClient(db, p.client_id);
     const days = p.plan_snapshot.duration_days;
+    const mode = p.renew_mode || (p.subscription_id ? "keep" : "new"); // órdenes anteriores a los modos
     let sub;
-    if (p.subscription_id) {
-      sub = await ops.extendSubscription(db, p.subscription_id, days);
-      await remna.propagate(db, cfg, sub, "extend", { days }, { fetchImpl });
+    if (mode === "keep") {
+      // Reintento seguro: la suma de días se aplica una sola vez (se guarda el vencimiento resultante en la orden).
+      let reactivated = false;
+      if (p.keep_expires_at) sub = await ops.getSubscriptionById(db, p.subscription_id);
+      else {
+        sub = await ops.extendSubscription(db, p.subscription_id, days);
+        reactivated = !!sub.reactivated;
+        await db.collection("payments").updateOne({ id }, { $set: { keep_expires_at: sub.expires_at, keep_reactivated: reactivated } });
+      }
+      if (p.keep_reactivated) reactivated = true;
+      const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
+      if (sync.failed.length) throw new Error(`No se pudo actualizar el panel: ${sync.failed.map((f) => f.error).join("; ").slice(0, 200)}`);
     } else {
-      const out = await remna.provisionFromPlan(db, cfg, { plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
-      sub = out.doc;
-      await clients.linkSubscription(db, p.client_id, sub.id);
+      sub = p.delivered_subscription_id ? await ops.getSubscriptionById(db, p.delivered_subscription_id) : null;
+      if (!sub) {
+        // "Renovar con una nueva": los días que le quedaban a la anterior se suman a la nueva (redondeo hacia arriba, nunca se pierden).
+        let carry = 0;
+        if (mode === "replace") {
+          const old = await ops.getSubscriptionById(db, p.replaces_subscription_id);
+          const left = old ? new Date(old.expires_at).getTime() - Date.now() : 0;
+          carry = left > 0 ? Math.min(Math.ceil(left / 864e5), 3650) : 0;
+          await db.collection("payments").updateOne({ id }, { $set: { carryover_days: carry } });
+        }
+        const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
+        sub = out.doc;
+        await clients.linkSubscription(db, p.client_id, sub.id);
+        await db.collection("payments").updateOne({ id }, { $set: { delivered_subscription_id: sub.id } });
+      }
+      if (mode === "replace") await revokeReplaced(db, cfg, p.replaces_subscription_id, sub.id, { fetchImpl });
     }
     if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
     await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", updatedAt: new Date() } });
+    try { await notify.enqueueOrderEvent(db, cfg, await getPayment(db, id), "delivered"); } catch (e) { console.error("[notify] entrega:", e.message); }
     return { ok: true, subscription_id: sub.id };
   } catch (e) {
     await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "failed", fulfillment_error: String(e.message || e).slice(0, 300), updatedAt: new Date() } });
@@ -185,4 +233,4 @@ async function listPayments(db, { state, client_id, q, limit = 200 } = {}) {
 
 const present = ({ _id, ...p }) => ({ ...p, state_effective: effectiveState(p) });
 
-module.exports = { createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, OPEN };
+module.exports = { createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, findClient, RENEW_MODES, OPEN };

@@ -1,3 +1,4 @@
+const { panelExpiry } = require("../lib/lifecycle");
 // Operaciones sobre los paneles Remnawave: credenciales, comprobación, aprovisionamiento por plan
 // y propagación de suspender/reanudar/extender al panel (si no, el enlace directo del panel seguiría funcionando).
 const crypto = require("crypto");
@@ -181,7 +182,10 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
   if (!plan) throw err("No existe ese plan");
   if (!plan.panel_ids || !plan.panel_ids.length) throw err("El plan no tiene paneles asignados");
   const now = Date.now();
-  const expires_at = new Date(now + plan.duration_days * 864e5).toISOString();
+  const extra = Number(input.extra_days || 0); // días trasladados de una suscripción anterior (se suman a los del plan)
+  if (!Number.isInteger(extra) || extra < 0 || extra > 3650) throw err("extra_days debe ser un entero entre 0 y 3650");
+  const expires_at = new Date(now + (plan.duration_days + extra) * 864e5).toISOString();
+  const panelExpireAt = panelExpiry(cfg, expires_at); // el panel conserva el servicio durante la gracia
   const created = []; // { rw, user, panel_id }
   const accounts = [];
   try {
@@ -190,7 +194,7 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
       const username = `cv-${crypto.randomBytes(6).toString("hex")}`;
       const body = {
         username,
-        expireAt: expires_at,
+        expireAt: panelExpireAt,
         trafficLimitBytes: plan.traffic.mode === "quota" ? Math.round(plan.traffic.gb * GB) : 0,
         hwidDeviceLimit: plan.hwid_limit,
         description: String(input.label || "").slice(0, 120) || undefined,
@@ -221,6 +225,8 @@ const ACTIONS = {
   suspend: (rw, u) => rw.disable(u),
   resume: (rw, u) => rw.enable(u),
   extend: (rw, u, arg) => rw.extend(u, arg.days),
+  // Vencimiento absoluto (real + gracia): evita que se acumulen diferencias entre nuestra base y el panel.
+  set_expiry: (rw, u, arg) => rw.updateUser({ id: u.id, expireAt: arg.expireAt }),
   reset_traffic: (rw, u) => rw.resetTraffic(u),
 };
 
@@ -242,6 +248,14 @@ async function propagate(db, cfg, sub, action, arg = {}, { fetchImpl } = {}) {
     }
   }
   return results;
+}
+
+// Sincroniza el vencimiento (real + gracia) en los paneles y, si se reactivó, vuelve a habilitar al usuario.
+// Devuelve { results, failed }: failed = paneles con error real (los "sin token" no cuentan).
+async function syncExpiry(db, cfg, sub, { reactivated = false, fetchImpl } = {}) {
+  const results = await propagate(db, cfg, sub, "set_expiry", { expireAt: panelExpiry(cfg, sub.expires_at) }, { fetchImpl });
+  if (reactivated) results.push(...(await propagate(db, cfg, sub, "resume", {}, { fetchImpl })));
+  return { results, failed: results.filter((r) => !r.ok && !r.skipped) };
 }
 
 // Revoca el enlace del panel: genera nuevo shortUuid y lo guarda. El enlace público /s/<token> NO cambia.
@@ -284,4 +298,5 @@ async function removeHwid(db, cfg, sub, panelId, hwid, { fetchImpl } = {}) {
   return true;
 }
 
-module.exports = { PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };
+module.exports = {
+  syncExpiry, PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };

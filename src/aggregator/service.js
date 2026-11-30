@@ -19,6 +19,8 @@ function parseUserInfo(v) {
  *  - repo:      { getByToken(token) -> { sub, panels } | null }
  *  - providers: registro con get(nombre)
  */
+const { graceMs } = require("../lib/lifecycle");
+
 async function buildSubscription({ token, userAgent, headers, query, repo, providers, cfg, locale }) {
   const found = await repo.getByToken(token);
   if (!found) return { status: 404, json: { error: "not_found" } };
@@ -26,7 +28,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const lang = resolveLocale({ userLang: sub.language, queryLang: locale, defaultLocale: cfg.defaultLocale });
 
   const expiresMs = sub.expires_at ? new Date(sub.expires_at).getTime() : 0;
-  if (sub.status !== "active" || (expiresMs && expiresMs < Date.now())) {
+  if (sub.status !== "active" || (expiresMs && expiresMs + graceMs(cfg) < Date.now())) {
     return { status: 403, json: { error: "inactive", message: t(lang, "sub.inactive") } };
   }
 

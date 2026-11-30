@@ -5,7 +5,7 @@ function memDb() {
     const arr = (data[n] = data[n] || []);
     const ok = (d, k, v) => {
       if (v && typeof v === "object" && !(v instanceof Date) && !Array.isArray(v) && Object.keys(v).some((x) => x[0] === "$")) {
-        return Object.entries(v).every(([op, x]) => (op === "$in" ? x.includes(d[k]) : op === "$ne" ? d[k] !== x : op === "$gte" ? d[k] >= x : false));
+        return Object.entries(v).every(([op, x]) => (op === "$in" ? x.includes(d[k]) : op === "$ne" ? d[k] !== x : op === "$gte" ? d[k] >= x : op === "$lt" ? d[k] < x : op === "$lte" ? d[k] <= x : op === "$gt" ? d[k] > x : false));
       }
       return d[k] === v;
     };
