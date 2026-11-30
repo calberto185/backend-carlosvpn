@@ -3,7 +3,13 @@ function memDb() {
   const data = {};
   const col = (n) => {
     const arr = (data[n] = data[n] || []);
-    const match = (f) => (d) => Object.entries(f || {}).every(([k, v]) => d[k] === v);
+    const ok = (d, k, v) => {
+      if (v && typeof v === "object" && !(v instanceof Date) && !Array.isArray(v) && Object.keys(v).some((x) => x[0] === "$")) {
+        return Object.entries(v).every(([op, x]) => (op === "$in" ? x.includes(d[k]) : op === "$ne" ? d[k] !== x : op === "$gte" ? d[k] >= x : false));
+      }
+      return d[k] === v;
+    };
+    const match = (f) => (d) => Object.entries(f || {}).every(([k, v]) => ok(d, k, v));
     return {
       insertOne: async (d) => { arr.push({ ...d }); },
       findOne: async (f) => arr.find(match(f)) || null,
@@ -14,7 +20,11 @@ function memDb() {
           toArray: async () => rows.map((r) => ({ ...r })),
         }; return c;
       },
-      updateOne: async (f, u) => { const d = arr.find(match(f)); if (d) Object.assign(d, u.$set); return { matchedCount: d ? 1 : 0 }; },
+      updateOne: async (f, u) => {
+        const d = arr.find(match(f));
+        if (d) { Object.assign(d, u.$set || {}); for (const [k, v] of Object.entries(u.$push || {})) d[k] = [...(d[k] || []), v]; }
+        return { matchedCount: d ? 1 : 0 };
+      },
       deleteOne: async (f) => { const i = arr.findIndex(match(f)); if (i >= 0) arr.splice(i, 1); },
       deleteMany: async (f) => { for (let i = arr.length - 1; i >= 0; i--) if (match(f)(arr[i])) arr.splice(i, 1); },
     };

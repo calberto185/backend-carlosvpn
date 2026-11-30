@@ -6,6 +6,9 @@ const { attachUser } = require("./auth/middleware");
 const { authRouter } = require("./routes/auth");
 const { managementRouter } = require("./routes/management");
 const { remnaRouter } = require("./routes/remna");
+const { webhooksRouter } = require("./routes/webhooks");
+const { botRouter } = require("./routes/bot");
+const { paymentsRouter } = require("./routes/payments");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -16,13 +19,17 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
   app.use(i18nRouter());
   app.use(subscriptionRouter({ repo, providers, cfg, allow }));
   if (db) {
+    app.use(webhooksRouter({ db, cfg, fetchImpl: fetchImpl || fetch })); // antes del parser JSON: firman el cuerpo exacto
     app.use("/api", express.json({ limit: "20kb" }), attachUser(db, cfg));
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
+    app.use(botRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(paymentsRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
+    if (e && e.code === "GATEWAY") return res.status(502).json({ error: "gateway", message: e.message });
     if (e && e.type === "entity.parse.failed") return res.status(400).json({ error: "bad_json" });
     console.error("[api] error:", e && e.message);
     res.status(500).json({ error: "internal" });

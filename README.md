@@ -102,3 +102,47 @@ Suspender, reanudar o extender se aplica primero en la plataforma (el agregador 
 - **Seguridad:** crear usuarios del panel y editar roles es solo del rol `admin`, aunque otro rol tenga el permiso marcado. Tras desplegar, ejecuta `role:sync` para que gerente y soporte reciban la pantalla `clients`.
 
 
+
+## Pagos
+
+Venta de planes por **país** (catálogo mundial) con métodos **globales o locales**. El servicio se entrega solo al confirmarse el pago.
+
+### Piezas
+| Qué | Dónde | Quién lo administra |
+|---|---|---|
+| Países (252, con moneda) | colección `countries`, se siembra al arrancar | Panel → pantalla `settings/countries` (activar/desactivar, cambiar moneda) |
+| Planes y precio por país | `plans.country_prices` (si no hay precio del país, se usa el base) | `settings/plans` |
+| Métodos de pago | colección `payment_methods` | `settings/payment-methods` |
+| Órdenes de pago | colección `payments` | `payments` (ver, confirmar, rechazar, reintentar) |
+
+### Métodos
+- **Manuales** (`bank_transfer`, `card`, `mobile_wallet` —Yape/Plin/bKash—, `cash`, `crypto_wallet`, `binance_pay`, `bybit_pay`, `sbp`, `other`): el cliente paga a la cuenta de `details` y un admin confirma. Cobran en la moneda del precio del país.
+- **Pasarelas** (`nowpayments`, `cryptobot`): crean una factura y confirman solas por webhook. **Cobran en USD**: usan el precio del país si está en USD o el precio base si lo está; si el plan no tiene precio USD, esa pasarela no se puede usar con ese plan.
+- `countries: []` = global; `countries: ["PE","CO"]` = solo esos países. Un método solo se ofrece si está `active` y `visible`; una pasarela además necesita sus claves en el entorno.
+
+Ejemplo (hasta que exista la pantalla del panel), con un token de admin:
+```bash
+curl -s -X POST https://panelvpn.carlosvm.me/api/payment-methods \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"yape","type":"mobile_wallet","names":{"es":"Yape","en":"Yape"},
+       "details":{"account":"987654321","holder":"Carlos V."},"countries":["PE"],"active":true}'
+```
+
+### Flujo de una orden
+`pending` → (el cliente avisa con referencia o captura) `verifying` → (admin o webhook) `paid` | `rejected`.
+La entrega va aparte: `fulfillment: none → processing → done | failed`. Si el panel VPN falla **después** de cobrar, la orden queda `paid` + `failed` y se reintenta con `POST /api/payments/:id/retry`; nunca se pierde un pago ni se entrega dos veces (cada transición se reclama de forma atómica). Con `subscription_id` la orden **renueva** esa suscripción (suma los días y lo propaga al panel); sin él, crea una nueva y la enlaza al cliente.
+Una orden `pending` vencida se muestra como `expired`, pero un admin todavía puede confirmarla (el dinero pudo llegar tarde).
+
+### API para bots y web de ventas
+Cabecera `X-Service-Key: $BOT_API_KEY` (mín. 32 caracteres; sin la variable, estas rutas devuelven 404).
+- `GET  /api/bot/catalog?country=PE&lang=es` → planes con precio local (y `price_usd`) y métodos disponibles en ese país.
+- `POST /api/bot/orders` `{plan_id, country, method_id, client:{name,telegram_id|whatsapp|email}, subscription_id?, source}` → crea la orden (y la factura si es pasarela). Un cliente nuevo se crea por su contacto; el existente se reutiliza.
+- `POST /api/bot/orders/:id/report` `{reference | evidence_url}` → el cliente avisa que pagó.
+- `GET  /api/bot/orders/:id` → estado; `subscription_url` aparece solo cuando ya se entregó.
+
+### Pasarelas y seguridad
+- **Sin firma válida no se confirma nada.** NOWPayments: HMAC-SHA512 con `NOWPAYMENTS_IPN_SECRET` (cabecera `x-nowpayments-sig`, cuerpo con claves ordenadas). CryptoBot: HMAC-SHA256 con clave `SHA256(token)` sobre el cuerpo exacto (`crypto-pay-api-signature`). Sin la clave en el entorno el webhook responde 503.
+- Solo cuenta el pago completo (`finished` en NOWPayments, `invoice_paid`/`paid` en CryptoBot), la orden debe existir y ser de esa pasarela, y el monto/moneda deben coincidir con lo cobrado. Webhooks repetidos no duplican la entrega.
+- Los precios se calculan en el servidor al crear la orden y se guardan en ella; el cliente nunca los envía.
+- Las claves de las pasarelas viven solo en el entorno (`.env` del VPS), nunca en la base ni en la API.
+- Webhooks a registrar: `https://vpn.carlosvm.me/api/webhooks/nowpayments` y `https://vpn.carlosvm.me/api/webhooks/cryptobot`.

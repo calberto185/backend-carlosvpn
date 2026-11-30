@@ -4,6 +4,7 @@ const { createApp } = require("./app");
 const { createRepo } = require("./repo");
 const { createRegistry } = require("./providers");
 const { seedRoles } = require("./auth/roles");
+const { seedCountries } = require("./admin/countries");
 
 async function main() {
   const cfg = load();
@@ -22,6 +23,14 @@ async function main() {
   await db.collection("audit_log").createIndex({ at: -1 });
   await db.collection("roles").createIndex({ name: 1 }, { unique: true });
   await db.collection("roles").createIndex({ id: 1 }, { unique: true });
+  await db.collection("clients").createIndex({ id: 1 }, { unique: true });
+  await db.collection("countries").createIndex({ code: 1 }, { unique: true });
+  await db.collection("payment_methods").createIndex({ id: 1 }, { unique: true });
+  await db.collection("payments").createIndex({ id: 1 }, { unique: true });
+  await db.collection("payments").createIndex({ gateway_ref: 1 }, { sparse: true });
+  await db.collection("payments").createIndex({ client_id: 1, createdAt: -1 });
+  await db.collection("payments").createIndex({ state: 1, createdAt: -1 });
+  await seedCountries(db); // catálogo mundial; lo editado no se pisa
   await seedRoles(db); // crea admin/manager/support si faltan y añade pantallas nuevas sin tocar lo editado
   const app = createApp({ repo: createRepo(db), providers: createRegistry(), cfg, db });
   app.listen(cfg.port, () => console.log(`${cfg.brandName} backend en :${cfg.port}`));
