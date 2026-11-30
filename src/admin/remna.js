@@ -5,6 +5,7 @@ const { encrypt, decrypt } = require("../lib/crypto");
 const { createRwClient, RwError } = require("../providers/remnawaveClient");
 const { generateSubToken } = require("../lib/token");
 const { getPlan } = require("./plans");
+const ops = require("./ops");
 
 const err = (m) => Object.assign(new Error(m), { code: "VALIDATION" });
 const isHttpUrl = (u) => /^https?:\/\/[^\s/]+/i.test(String(u || ""));
@@ -53,16 +54,117 @@ async function clientFor(db, cfg, panelId, { fetchImpl } = {}) {
   return { rw, panel };
 }
 
-// Comprobación de solo lectura: no crea ni modifica nada en el panel.
-async function checkPanel(db, cfg, panelId, opts = {}) {
-  const { rw } = await clientFor(db, cfg, panelId, opts);
-  const out = { panel_id: panelId, ok: false, checks: {} };
-  for (const [name, fn] of [["health", () => rw.health()], ["stats", () => rw.stats()], ["nodes", async () => (await rw.nodes()).length], ["squads", async () => { const s = await rw.squads(); return (s.internalSquads || s || []).length; }]]) {
+// Proveedores de panel: solo los "available" pueden crearse desde el navegador (el resto aún no tiene adaptador).
+const PROVIDERS_META = [
+  { id: "remnawave", available: true, provision: true },
+  { id: "pasarguard", available: false, provision: false },
+  { id: "sui", available: false, provision: false },
+];
+
+// La URL de la API la escribe un admin y el servidor la consulta: en producción exige https y rechaza direcciones internas
+// (localhost, redes privadas) para que no sirva de puente hacia servicios del propio servidor.
+const PRIVATE_HOST = /^(localhost$|.*\.(local|internal|localdomain)$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[?::1\]?$|\[?f[cd][0-9a-f]{2}:)/i;
+function assertPanelUrl(u, cfg = {}) {
+  let url; try { url = new URL(String(u || "").trim()); } catch { throw err("api_url no es una URL válida"); }
+  if (!/^https?:$/.test(url.protocol)) throw err("api_url debe empezar por http:// o https://");
+  if (!cfg.allowInsecurePanelUrls) {
+    if (url.protocol !== "https:") throw err("api_url debe usar https://");
+    if (PRIVATE_HOST.test(url.hostname)) throw err("api_url no puede apuntar a una dirección interna");
+  }
+  return String(u).trim().replace(/\/+$/, "");
+}
+
+const squadList = (s) => ((s && s.internalSquads) || (Array.isArray(s) ? s : [])).map((x) => ({
+  uuid: x.uuid, name: x.name || "",
+  inbounds: Number((x.info && x.info.inboundsCount) ?? (x.inbounds || []).length ?? 0) || 0,
+  members: Number((x.info && x.info.membersCount) ?? 0) || 0,
+}));
+
+async function runChecks(rw) {
+  const out = { ok: false, checks: {}, squads: [] };
+  for (const [name, fn] of [["health", () => rw.health()], ["stats", () => rw.stats()], ["nodes", async () => (await rw.nodes()).length], ["squads", async () => { out.squads = squadList(await rw.squads()); return out.squads.length; }]]) {
     try { out.checks[name] = { ok: true, value: await fn() }; } catch (e) { out.checks[name] = { ok: false, error: e.message, status: e.status || 0 }; }
   }
   out.ok = Object.values(out.checks).every((c) => c.ok);
+  return out;
+}
+
+// Comprobación de solo lectura: no crea ni modifica nada en el panel.
+async function checkPanel(db, cfg, panelId, opts = {}) {
+  const { rw } = await clientFor(db, cfg, panelId, opts);
+  const out = { panel_id: panelId, ...(await runChecks(rw)) };
   await db.collection("panels").updateOne({ id: panelId }, { $set: { api_ok: out.ok, api_checked_at: new Date() } });
   return out;
+}
+
+// Prueba unas credenciales SIN guardarlas (formulario "Probar conexión"). Si se da panelId y falta el token, usa el guardado.
+async function probePanel(db, cfg, input, { fetchImpl } = {}) {
+  let { api_url, api_token, caddy_key } = input;
+  if (input.panel_id) {
+    const saved = await db.collection("panels").findOne({ id: input.panel_id });
+    if (!saved) throw err(`No existe el panel "${input.panel_id}"`);
+    if (!api_url) api_url = saved.api_url;
+    if (!api_token && saved.api_token) api_token = decrypt(saved.api_token, cfg.encryptionKey);
+    if (caddy_key === undefined && saved.caddy_key) caddy_key = decrypt(saved.caddy_key, cfg.encryptionKey);
+  }
+  const base = assertPanelUrl(api_url, cfg);
+  const token = String(api_token || "").trim();
+  if (token.length < 16) throw err("El token de API parece demasiado corto");
+  const rw = createRwClient({ baseUrl: base, token, caddyKey: caddy_key ? String(caddy_key).trim() : undefined, fetchImpl });
+  return runChecks(rw);
+}
+
+const cleanSquads = (v) => {
+  const l = [].concat(v || []).map(String).filter(Boolean);
+  if (l.some((u) => !UUID_RE.test(u))) throw err("squad_uuids debe contener UUID válidos");
+  return [...new Set(l)];
+};
+
+// Alta de un panel desde el navegador. Comprueba la conexión antes de guardar (salvo skip_check).
+async function createPanel(db, cfg, input, { fetchImpl } = {}) {
+  const meta = PROVIDERS_META.find((p) => p.id === input.provider);
+  if (!meta) throw err(`provider debe ser: ${PROVIDERS_META.map((p) => p.id).join(" | ")}`);
+  if (!meta.available) throw err("Ese proveedor todavía no está disponible");
+  const sub_url = String(input.sub_url || "").trim();
+  if (!isHttpUrl(sub_url)) throw err("sub_url debe empezar por http:// o https://");
+  const squads = cleanSquads(input.squad_uuids);
+  const api_url = assertPanelUrl(input.api_url, cfg);
+  if (String(input.api_token || "").trim().length < 16) throw err("El token de API parece demasiado corto");
+  if (!input.skip_check) {
+    const r = await probePanel(db, cfg, { api_url, api_token: input.api_token, caddy_key: input.caddy_key }, { fetchImpl });
+    if (!r.ok) throw Object.assign(err("No se pudo verificar el panel: revisa la URL y el token (o guarda sin verificar)"), { checks: r.checks });
+  }
+  await ops.addPanel(db, { id: input.id, provider: input.provider, name: input.name, sub_url });
+  try {
+    return await setPanelCredentials(db, cfg, input.id, { api_url, api_token: input.api_token, caddy_key: input.caddy_key || undefined, squad_uuids: squads });
+  } catch (e) { await db.collection("panels").deleteOne({ id: input.id }); throw e; } // no dejar un panel a medias
+}
+
+async function updatePanel(db, cfg, id, input) {
+  const panel = await db.collection("panels").findOne({ id });
+  if (!panel) throw err(`No existe el panel "${id}"`);
+  const set = {};
+  if (input.name !== undefined) { const n = String(input.name).trim(); if (!n) throw err("El nombre no puede estar vacío"); set.name = n.slice(0, 80); }
+  if (input.sub_url !== undefined) { if (!isHttpUrl(input.sub_url)) throw err("sub_url debe empezar por http:// o https://"); set.sub_url = String(input.sub_url).trim().replace(/\/+$/, ""); }
+  const cred = {};
+  if (input.api_url !== undefined) cred.api_url = assertPanelUrl(input.api_url, cfg);
+  if (input.api_token) cred.api_token = input.api_token; // vacío = conservar el guardado
+  if (input.clear_caddy) cred.caddy_key = ""; else if (input.caddy_key) cred.caddy_key = input.caddy_key;
+  if (input.squad_uuids !== undefined) cred.squad_uuids = cleanSquads(input.squad_uuids);
+  if (Object.keys(set).length) await db.collection("panels").updateOne({ id }, { $set: set });
+  if (Object.keys(cred).length) return setPanelCredentials(db, cfg, id, cred);
+  return publicPanel(await db.collection("panels").findOne({ id }));
+}
+
+// No se borra un panel que algún plan o suscripción todavía usa.
+async function deletePanel(db, id) {
+  const panel = await db.collection("panels").findOne({ id });
+  if (!panel) throw err(`No existe el panel "${id}"`);
+  const usedBy = (await db.collection("plans").find({}).toArray()).filter((p) => (p.panel_ids || []).includes(id)).map((p) => p.id);
+  if (usedBy.length) throw err(`No se puede eliminar: lo usan los planes ${usedBy.join(", ")}`);
+  const subs = (await db.collection("subscriptions").find({}).toArray()).filter((s) => (s.accounts || []).some((a) => a.panel_id === id)).length;
+  if (subs) throw err(`No se puede eliminar: ${subs} suscripción(es) tienen cuenta en este servidor`);
+  await db.collection("panels").deleteOne({ id });
 }
 
 // Busca al usuario en el panel con el dato que tengamos de la cuenta.
@@ -182,4 +284,4 @@ async function removeHwid(db, cfg, sub, panelId, hwid, { fetchImpl } = {}) {
   return true;
 }
 
-module.exports = { publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };
+module.exports = { PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };

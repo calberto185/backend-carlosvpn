@@ -37,9 +37,34 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.json({ plan: p });
   }));
 
-  // --- Paneles (solo lectura; el alta sigue siendo por CLI hasta tener el proveedor completo) ---
+  // --- Paneles (servidores). Alta/edición solo admin: manejan secretos que dan control sobre los paneles VPN. ---
   r.get("/api/panels", requirePerm("settings/servers", "view"), wrap(async (_req, res) => {
-    res.json({ panels: (await ops.listPanels(db)).map(remna.publicPanel) });
+    res.json({ panels: (await ops.listPanels(db)).map(remna.publicPanel), providers: remna.PROVIDERS_META });
+  }));
+  const rwErr = (e, res, next) => (e && e.name === "RwError" ? res.status(502).json({ error: "panel_error", message: e.message, status: e.status || 0 }) : next(e));
+  // Probar credenciales sin guardarlas. Nunca devuelve el token.
+  r.post("/api/panels/test", requirePerm("settings/servers", "create"), adminOnly, (req, res, next) => Promise.resolve((async () => {
+    const b = req.body || {};
+    const out = await remna.probePanel(db, cfg, { panel_id: b.panel_id, api_url: b.api_url, api_token: b.api_token, caddy_key: b.caddy_key }, { fetchImpl });
+    await audit(db, req, "panel_test", b.panel_id || String(b.api_url || "").slice(0, 120), { ok: out.ok });
+    res.json(out);
+  })()).catch((e) => rwErr(e, res, next)));
+  r.post("/api/panels", requirePerm("settings/servers", "create"), adminOnly, (req, res, next) => Promise.resolve((async () => {
+    const b = req.body || {};
+    const p = await remna.createPanel(db, cfg, b, { fetchImpl });
+    await audit(db, req, "panel_create", p.id, { provider: p.provider, api_url: p.api_url, squads: (p.squad_uuids || []).length, verified: !b.skip_check }); // sin secretos
+    res.status(201).json({ panel: p });
+  })()).catch((e) => (e && e.checks ? res.status(400).json({ error: "validation", message: e.message, checks: e.checks }) : rwErr(e, res, next))));
+  r.patch("/api/panels/:id", requirePerm("settings/servers", "update"), adminOnly, wrap(async (req, res) => {
+    const b = req.body || {};
+    const p = await remna.updatePanel(db, cfg, req.params.id, b);
+    await audit(db, req, "panel_update", p.id, { fields: Object.keys(b).filter((k) => !["api_token", "caddy_key"].includes(k)), token_replaced: !!b.api_token, caddy_replaced: !!b.caddy_key });
+    res.json({ panel: p });
+  }));
+  r.delete("/api/panels/:id", requirePerm("settings/servers", "delete"), adminOnly, wrap(async (req, res) => {
+    await remna.deletePanel(db, req.params.id);
+    await audit(db, req, "panel_delete", req.params.id);
+    res.json({ ok: true });
   }));
 
   // --- Suscripciones ---
