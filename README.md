@@ -147,3 +147,4 @@ Cabecera `X-Service-Key: $BOT_API_KEY` (mín. 32 caracteres; sin la variable, es
 - Las claves de las pasarelas viven solo en el entorno (`.env` del VPS), nunca en la base ni en la API.
 - Webhooks a registrar: `https://vpn.carlosvm.me/api/webhooks/nowpayments` y `https://vpn.carlosvm.me/api/webhooks/cryptobot`.
 
+
