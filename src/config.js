@@ -22,6 +22,7 @@ function load(env = process.env) {
     serviceKey: String(env.BOT_API_KEY || "").trim(), // clave que usan los bots y la web de ventas para llamar a /api/bot/*
     nowpayments: { apiKey: String(env.NOWPAYMENTS_API_KEY || "").trim(), ipnSecret: String(env.NOWPAYMENTS_IPN_SECRET || "").trim() },
     cryptobot: { token: String(env.CRYPTOBOT_API_TOKEN || "").trim() },
+    allowInsecurePanelUrls: env.ALLOW_INSECURE_PANEL_URLS === "1", // solo desarrollo: permite http:// y direcciones internas en la URL de la API de un panel
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
   return cfg;

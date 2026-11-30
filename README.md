@@ -148,3 +148,13 @@ Cabecera `X-Service-Key: $BOT_API_KEY` (mín. 32 caracteres; sin la variable, es
 - Webhooks a registrar: `https://vpn.carlosvm.me/api/webhooks/nowpayments` y `https://vpn.carlosvm.me/api/webhooks/cryptobot`.
 
 
+
+## Servidores (paneles VPN)
+Desde el panel web (Servidores → "+ Nuevo servidor"), solo el rol **admin** puede añadir, editar o eliminar paneles.
+- El token (y la API key de Caddy) viaja por HTTPS, se guarda **cifrado** con `ENCRYPTION_KEY` y no se vuelve a devolver por la API ni se escribe en Actividad.
+- "Probar conexión" no guarda nada y lista los squads del panel; al crear, la conexión se verifica antes de guardar (salvo "guardar sin verificar").
+- Al editar, el token solo se reemplaza si se escribe uno nuevo.
+- Un servidor no se puede eliminar mientras algún plan o suscripción lo use.
+- En producción la URL de la API debe ser `https://` y no puede apuntar a direcciones internas (localhost, redes privadas). `ALLOW_INSECURE_PANEL_URLS=1` lo desactiva (solo desarrollo).
+- Proveedores: `remnawave` disponible. `pasarguard` y `sui` figuran como "próximamente" (falta su adaptador).
+- La CLI (`panel:add`, `panel:set-token`) sigue funcionando como respaldo.
