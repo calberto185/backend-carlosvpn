@@ -72,7 +72,8 @@ const S = {
   },
 };
 const X = require("./strings2");
-for (const l of Object.keys(S)) S[l] = { ...S[l], ...(X[l] || {}) };
+const X3 = require("./strings3");
+for (const l of Object.keys(S)) S[l] = { ...S[l], ...(X[l] || {}), ...(X3[l] || {}) };
 for (const l of Object.keys(S)) for (const k of Object.keys(S.en)) if (S[l][k] === undefined) S[l][k] = S.en[k]; // lo aún sin traducir sale en inglés
 const LANGS = Object.keys(S);
 const norm = (c) => { const b = String(c || "").toLowerCase().split(/[-_]/)[0]; return S[b] ? b : null; };

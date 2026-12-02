@@ -12,6 +12,8 @@ const payments = require("../payments/service");
 const { normalize } = require("../i18n");
 const { audit } = require("../lib/audit");
 const notify = require("../notify/service");
+const adminNotify = require("../notify/admin");
+const remna = require("../admin/remna");
 const { phase } = require("../lib/lifecycle");
 const QRCode = require("qrcode");
 
@@ -125,6 +127,22 @@ function botRouter({ db, cfg, fetchImpl }) {
     res.status(cur ? 200 : 201).json({ client: { id: c.id, name: c.name, country } });
   }));
 
+  // Mensaje del cliente al administrador (máx. 5 por hora). El admin lo recibe por Telegram con botón «Responder».
+  r.post("/api/bot/messages", wrap(async (req, res) => {
+    const b = req.body || {};
+    const found = await payments.findClient(db, { client: { telegram_id: b.telegram_id } });
+    const text = String(b.text || "").trim().slice(0, 1000);
+    if (!found.client) return res.status(404).json({ error: "not_found", message: "Primero crea tu cuenta" });
+    if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    const since = Date.now() - 3600e3;
+    const recent = (await db.collection("messages").find({ client_id: found.client.id, direction: "in" }).toArray()).filter((m) => new Date(m.createdAt).getTime() > since);
+    if (recent.length >= 5) return res.status(429).json({ error: "rate_limited", message: "Demasiados mensajes, inténtalo más tarde" });
+    const msg = { id: crypto.randomUUID(), client_id: found.client.id, direction: "in", channel: "telegram", text, read: false, createdAt: new Date() };
+    await db.collection("messages").insertOne(msg);
+    const sent = await adminNotify.enqueueClientMessage(db, cfg, msg, found.client);
+    res.status(201).json({ id: msg.id, notified: sent.length });
+  }));
+
   // Últimos pagos del cliente (para «Mis pagos»).
   r.get("/api/bot/payments", wrap(async (req, res) => {
     const found = await payments.findClient(db, { client: { telegram_id: req.query.telegram_id, whatsapp: req.query.whatsapp, email: req.query.email } });
@@ -166,6 +184,14 @@ function botRouter({ db, cfg, fetchImpl }) {
   r.post("/api/bot/orders", wrap(async (req, res) => {
     const b = req.body || {};
     const src = ["telegram", "whatsapp", "web"].includes(b.source) ? b.source : "directo";
+    // Anti-duplicado (solo si el bot lo pide con dedupe:true): si el mismo cliente ya tiene una orden abierta del mismo plan/método/modo (últimos 30 min), se devuelve esa en vez de crear otra.
+    try {
+      const f = b.dedupe === true ? await payments.findClient(db, { client_id: b.client_id, client: b.client }) : {};
+      if (f.client) {
+        const dup = (await payments.listPayments(db, { client_id: f.client.id, limit: 20 })).find((x) => ["pending", "verifying"].includes(x.state_effective) && x.plan_id === b.plan_id && x.method_id === b.method_id && (x.renew_mode || "new") === (b.renew_mode || "new") && (x.subscription_id || null) === (b.subscription_id || null) && Date.now() - new Date(x.createdAt).getTime() < 30 * 60e3);
+        if (dup) return res.status(200).json({ order: await orderView(dup, langOf(req)), reused: true });
+      }
+    } catch { /* sin contacto: lo valida createOrder */ }
     const p = await payments.createOrder(db, cfg, {
       plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note,
     }, { source: src, fetchImpl });
@@ -202,6 +228,62 @@ function botRouter({ db, cfg, fetchImpl }) {
     const rows = (await payments.listPayments(db, { state: "verifying", limit: 50 })).reverse();
     res.json({ payments: await Promise.all(rows.map(card)) });
   }));
+
+  // --- Gestión de clientes desde Telegram (mismos permisos que los pagos: ids de ADMIN_TELEGRAM_ID) ---
+  const clientView = async (c, planNames) => {
+    const subs = (await clients.clientSubscriptions(db, c.id)).filter((x) => x.status !== "revoked").sort((a, b) => new Date(b.expires_at) - new Date(a.expires_at));
+    const list = subs.map((x) => ({ id: x.id, label: x.label || "", status: x.status, phase: phase(cfg, x), expires_at: x.expires_at, plan: x.plan_id ? payments.pick(planNames.get(x.plan_id), "es") : "" }));
+    const standing = list.some((x) => x.phase === "active") ? "active" : list.some((x) => x.phase === "grace") ? "grace" : list.some((x) => x.phase === "expired") ? "expired" : list.length ? "suspended" : "none";
+    return { id: c.id, name: c.name, telegram_id: c.telegram_id || null, telegram_username: c.telegram_username || "", country: c.country || "", email: c.email || "", phone: c.phone || c.whatsapp || "", registered: !!c.registered_at, standing, subscriptions: list };
+  };
+  r.get("/api/bot/admin/clients", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const names = new Map((await plans.listPlans(db)).map((p) => [p.id, p.names]));
+    const filter = ["active", "suspended", "expired", "all"].includes(req.query.filter) ? req.query.filter : "all";
+    const q = String(req.query.q || "").trim().toLowerCase();
+    let rows = await Promise.all((await clients.listClients(db, {})).map((c) => clientView(c, names)));
+    if (filter === "active") rows = rows.filter((c) => ["active", "grace"].includes(c.standing));
+    else if (filter !== "all") rows = rows.filter((c) => c.standing === filter);
+    if (q) rows = rows.filter((c) => [c.name, c.telegram_username, c.email, c.phone, String(c.telegram_id || "")].some((x) => String(x || "").toLowerCase().includes(q)));
+    const per = 8, pages = Math.max(1, Math.ceil(rows.length / per)), page = Math.min(Math.max(0, Number(req.query.page) || 0), pages - 1);
+    res.json({ total: rows.length, page, pages, clients: rows.slice(page * per, page * per + per).map(({ subscriptions, ...c }) => ({ ...c, subs: subscriptions.length })) });
+  }));
+  r.get("/api/bot/admin/clients/:id", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const c = await clients.getClient(db, req.params.id);
+    if (!c) return res.status(404).json({ error: "not_found" });
+    res.json({ client: await clientView(c, new Map((await plans.listPlans(db)).map((p) => [p.id, p.names]))) });
+  }));
+  for (const [path, status, action] of [["suspend", "suspended", "subscription_suspend"], ["resume", "active", "subscription_resume"]]) {
+    r.post(`/api/bot/admin/subscriptions/:id/${path}`, wrap(async (req, res) => {
+      const by = staff(req, res); if (!by) return;
+      const sub = await ops.setStatusById(db, req.params.id, status);
+      const panel_sync = await remna.propagate(db, cfg, sub, path, {}, { fetchImpl });
+      await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, action, sub.id, { via: "telegram", panel_sync });
+      res.json({ id: sub.id, status: sub.status, panel_sync });
+    }));
+  }
+  r.post("/api/bot/admin/subscriptions/:id/extend", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const days = Number((req.body || {}).days);
+    if (![7, 30, 90, 365].includes(days)) return res.status(400).json({ error: "validation", message: "days debe ser 7, 30, 90 o 365" });
+    const sub = await ops.extendSubscription(db, req.params.id, days);
+    const sync = await remna.syncExpiry(db, cfg, sub, { reactivated: sub.reactivated, fetchImpl });
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "subscription_extend", sub.id, { via: "telegram", days, reactivated: !!sub.reactivated, panel_sync: sync.results });
+    res.json({ id: sub.id, status: sub.status, expires_at: sub.expires_at, reactivated: !!sub.reactivated, panel_sync: sync.results });
+  }));
+  r.post("/api/bot/admin/clients/:id/message", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const c = await clients.getClient(db, req.params.id);
+    const text = String((req.body || {}).text || "").trim().slice(0, 1000);
+    if (!c) return res.status(404).json({ error: "not_found" });
+    if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    if (!c.telegram_id) return res.status(409).json({ error: "no_telegram", message: "Ese cliente no tiene Telegram" });
+    const msg = { id: crypto.randomUUID(), client_id: c.id, direction: "out", channel: "telegram", text, by, read: true, createdAt: new Date() };
+    await db.collection("messages").insertOne(msg);
+    await adminNotify.enqueueReply(db, cfg, msg, c, text);
+    res.json({ queued: true });
+  }));
   r.get("/api/bot/admin/stats", wrap(async (req, res) => {
     if (!staff(req, res)) return;
     const cl = await db.collection("clients").find({}).toArray();
@@ -209,6 +291,19 @@ function botRouter({ db, cfg, fetchImpl }) {
     const ph = {}; for (const s of subs) { const k = phase(cfg, s); ph[k] = (ph[k] || 0) + 1; }
     const pend = await payments.listPayments(db, { state: "verifying", limit: 500 });
     res.json({ clients: cl.length, registered: cl.filter((c) => c.registered_at).length, subscriptions: subs.length, phases: ph, pending_payments: pend.length });
+  }));
+  r.post("/api/bot/admin/messages/:id/reply", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const msg = await db.collection("messages").findOne({ id: req.params.id });
+    const text = String((req.body || {}).text || "").trim().slice(0, 1000);
+    if (!msg) return res.status(404).json({ error: "not_found" });
+    if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    const client = await db.collection("clients").findOne({ id: msg.client_id });
+    await db.collection("messages").insertOne({ id: crypto.randomUUID(), client_id: msg.client_id, direction: "out", channel: "telegram", text, by, reply_to: msg.id, read: true, createdAt: new Date() });
+    await db.collection("messages").updateOne({ id: msg.id }, { $set: { read: true, answered: true } });
+    const queued = await adminNotify.enqueueReply(db, cfg, msg, client, text);
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "message_reply", msg.id, { via: "telegram" });
+    res.json({ queued: !!queued });
   }));
   r.post("/api/bot/admin/payments/:id/confirm", wrap(async (req, res) => {
     const by = staff(req, res); if (!by) return;

@@ -63,4 +63,24 @@ async function enqueueStaleSummary(db, cfg, { now = Date.now() } = {}) {
   return out;
 }
 
-module.exports = { enqueuePaymentReported, enqueueStaleSummary, STALE_MIN };
+// Mensaje de un cliente al administrador (con botón para responder desde Telegram).
+async function enqueueClientMessage(db, cfg, msg, client, { now = Date.now() } = {}) {
+  const ids = cfg.adminTelegramIds || [];
+  const who = [client.name, client.telegram_username ? `@${client.telegram_username}` : "", client.telegram_id ? `TG ${client.telegram_id}` : "", client.country].filter(Boolean).join(" · ");
+  const out = [];
+  for (const admin of ids) {
+    const id = await put(db, base(`adm|msg|${msg.id}|${admin}`, admin, `✉️ Mensaje de ${who}\n\n${msg.text}`.slice(0, 3900), { kind: "admin_message", actions: [{ text: "↩️ Responder", data: `ap:m:${msg.id}` }], copy_from: null }, now));
+    if (id) out.push(id);
+  }
+  return out;
+}
+
+// Respuesta del administrador al cliente (por el canal donde escribió; hoy Telegram).
+async function enqueueReply(db, cfg, msg, client, text, { now = Date.now() } = {}) {
+  if (!client || !client.telegram_id) return null;
+  const doc = base(`msgr|${msg.id}|${now}`, client.telegram_id, `💬 ${text}`.slice(0, 3900), { kind: "client_message", actions: [], copy_from: null }, now);
+  doc.lang = client.lang || cfg.defaultLocale; doc.client_id = client.id;
+  return put(db, doc);
+}
+
+module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, STALE_MIN };
