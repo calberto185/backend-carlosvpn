@@ -53,6 +53,8 @@ function load(env = process.env) {
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
   cfg.happProvider = Boolean(cfg.happProviderId);
+  // Nombre de la suscripción que muestran las apps (Happ, v2rayN, FlClashX…). Por defecto "BRAND_NAME | BRAND_NAME_RU".
+  cfg.subTitle = String(env.SUB_TITLE || "").trim().slice(0, 100) || `${cfg.brandName} | ${cfg.brandNameRu}`;
   // URL completa (FALLBACK_SUB_BASE_URL) o, si falta, el primer dominio extra.
   cfg.fallbackSubBaseUrl = (httpUrl(env.FALLBACK_SUB_BASE_URL) || (cfg.fallbackSubDomains[0] ? `https://${cfg.fallbackSubDomains[0]}` : "")).replace(/\/+$/, "");
   return cfg;
