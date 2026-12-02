@@ -2,6 +2,14 @@
 const { t, norm, LANGS } = require("./strings");
 
 const TTL_MS = 24 * 3600e3;
+// Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
+const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin"];
+const flag = (c) => /^[A-Z]{2}$/.test(c) ? String.fromCodePoint(...[...c].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : "🌍";
+const fold = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, PHONE = /^\+?\d{6,16}$/;
+const PAY_ICON = { pending: "⏳", verifying: "🔎", paid: "✅", rejected: "❌", expired: "⌛" };
+const PER_PAGE = 20;
 const money = (p) => `${Number(p.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${p.currency}`;
 const day = (iso) => String(iso || "").slice(0, 10);
 
@@ -15,11 +23,170 @@ function createBot({ tg, api, cfg }) {
   };
   const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country"].includes(k)) delete s[k]; };
   const btn = (text, data) => ({ text, callback_data: data });
-  const menuRows = (L) => [[btn(t(L, "buy"), "m:buy")], [btn(t(L, "subs"), "m:subs")], [btn(t(L, "help"), "m:help"), btn(t(L, "lang"), "m:lang")]];
+  const labelMap = new Map(); for (const l of LANGS) for (const k of KB_KEYS) labelMap.set(t(l, k), k);
+  let allCache = null;
+  const allCountries = async () => { if (!allCache || Date.now() - allCache.at > 600e3) allCache = { at: Date.now(), list: (await api.countriesAll()).countries.slice().sort((a, b) => a.name.localeCompare(b.name)) }; return allCache.list; };
   const backRow = (L) => [btn(t(L, "back"), "m:menu")];
   const send = (chat, text, rows) => tg.sendMessage(chat, text, { rows });
 
-  const menu = (chat, s) => { reset(s); return send(chat, t(s.lang, "welcome", { brand: brand(s.lang) }), menuRows(s.lang)); };
+  const isAdmin = (id) => (cfg.adminIds || []).includes(String(id));
+  const cardText = (p) => [`👤 ${p.client ? [p.client.name, p.client.telegram_username ? "@" + p.client.telegram_username : "", p.client.telegram_id ? "TG " + p.client.telegram_id : "", p.client.country].filter(Boolean).join(" · ") : "?"}`,
+    `📦 ${p.plan_id} · ${p.renew_mode}`, `💰 ${money({ amount: p.amount, currency: p.currency })} · ${p.method}`, p.reference ? `🧾 ${p.reference}` : "", `🆔 ${p.id}`].filter(Boolean).join("\n");
+  const adminRows = (id) => [[btn("✅ Confirmar", `ap:c:${id}`), btn("❌ Rechazar", `ap:r:${id}`)]];
+
+  async function adminList(chat, from) {
+    const { payments } = await api.adminPayments(String(from.id));
+    if (!payments.length) return send(chat, "✅ No hay pagos por atender.");
+    await send(chat, `⏳ Pagos por atender: ${payments.length}`);
+    for (const p of payments.slice(0, 8)) await send(chat, cardText(p), adminRows(p.id));
+    if (payments.length > 8) await send(chat, `… y ${payments.length - 8} más (están en el panel).`);
+  }
+
+  async function adminAction(cb, kind, id) {
+    const chat = cb.message.chat.id, from = cb.from;
+    if (!isAdmin(from.id)) return;
+    if (kind === "c") {
+      const out = await api.adminConfirm(id, String(from.id));
+      await tg.clearButtons(chat, cb.message.message_id);
+      const f = out.fulfillment || {};
+      return send(chat, `${out.first === false ? "ℹ️ Ya estaba confirmado" : "✅ Pago confirmado"}: ${out.payment.client ? out.payment.client.name : ""}\n${f.ok ? "Entregado al cliente." : "⚠️ La entrega falló y se reintentará: " + String(f.error || "").slice(0, 150)}`);
+    }
+    if (kind === "r") { const s = sess(chat, from); s.step = "rejreason"; s.rejId = id; s.rejMsg = cb.message.message_id; return send(chat, "Escribe el motivo del rechazo (el cliente lo verá) o envía /skip para rechazar sin motivo."); }
+  }
+
+  // Perfil del cliente: decide qué teclado fijo ve (nuevo / registrado sin VPN / con VPN), igual que el bot anterior.
+  async function profile(s, from) {
+    try {
+      const r = await api.subscriptions(from.id, s.lang);
+      const subs = r.subscriptions.filter((x) => x.status !== "revoked");
+      s.prof = { client: r.client, subs, registered: !!(r.client && r.client.registered), hasVpn: subs.length > 0 };
+    } catch { s.prof = s.prof || { client: null, subs: [], registered: false, hasVpn: false }; }
+    return s.prof;
+  }
+  const kbRows = (L, p, admin) => {
+    const b = (k) => t(L, k);
+    const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
+      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")]]
+      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang")]];
+    if (admin) rows.push([b("kb_admin")]);
+    return rows;
+  };
+  async function menu(chat, s, from, text) {
+    reset(s);
+    const p = await profile(s, from);
+    return tg.sendMessage(chat, text || t(s.lang, "welcome", { brand: brand(s.lang) }), { keyboard: kbRows(s.lang, p, isAdmin(from.id)) });
+  }
+
+  // ---- Comprar (exige registro, como el bot anterior; el país sale del registro, no del teléfono) ----
+  async function startBuy(chat, s, from, { change } = {}) {
+    reset(s); if (change) delete s.country;
+    const p = await profile(s, from);
+    if (!p.registered) { s.afterReg = "buy"; return startReg(chat, s, from); }
+    if (!change && !s.country && p.client && p.client.country) s.country = p.client.country;
+    return s.country ? showPlans(chat, s, from) : showCountries(chat, s);
+  }
+
+  // ---- Registro: nombre -> país (detectado por idioma, lista completa o búsqueda) -> correo -> teléfono -> confirmar ----
+  async function startReg(chat, s, from) {
+    s.reg = {}; s.step = "reg_name";
+    const nm = [from.first_name, from.last_name].filter(Boolean).join(" ").trim().slice(0, 100);
+    return send(chat, `${t(s.lang, "regStart")}\n\n${t(s.lang, "askName")}`, nm ? [[btn(t(s.lang, "useName", { name: nm }), "rg:name")]] : undefined);
+  }
+  async function regCountry(chat, s, from) {
+    s.step = "reg_country";
+    const list = await allCountries();
+    const guess = DETECT[String(from.language_code || "").toLowerCase().split(/[-_]/)[0]];
+    const hit = guess && list.find((c) => c.code === guess);
+    if (hit) return send(chat, t(s.lang, "askCountryIs", { flag: flag(hit.code), country: hit.name }), [[btn(t(s.lang, "yes"), `rg:cy:${hit.code}`), btn(t(s.lang, "other"), "rg:cl:0")]]);
+    return regCountryList(chat, s, 0);
+  }
+  async function regCountryList(chat, s, page) {
+    const list = await allCountries(), total = Math.max(1, Math.ceil(list.length / PER_PAGE));
+    const pg = Math.min(Math.max(0, page), total - 1), slice = list.slice(pg * PER_PAGE, pg * PER_PAGE + PER_PAGE), rows = [];
+    for (let i = 0; i < slice.length; i += 2) rows.push(slice.slice(i, i + 2).map((c) => btn(`${flag(c.code)} ${c.name}`, `rg:cy:${c.code}`)));
+    rows.push([...(pg > 0 ? [btn("◀️", `rg:cl:${pg - 1}`)] : []), btn(t(s.lang, "page", { n: pg + 1, total }), "rg:noop"), ...(pg < total - 1 ? [btn("▶️", `rg:cl:${pg + 1}`)] : [])]);
+    return send(chat, t(s.lang, "pickCountry"), rows);
+  }
+  async function regCountrySearch(chat, s, text) {
+    const q = fold(text), list = await allCountries();
+    const found = list.filter((c) => fold(c.name).includes(q) || fold(c.native).includes(q) || c.code.toLowerCase() === q).slice(0, 10);
+    if (!found.length) return send(chat, t(s.lang, "noMatch"));
+    return send(chat, t(s.lang, "pickCountry"), [...found.map((c) => [btn(`${flag(c.code)} ${c.name}`, `rg:cy:${c.code}`)]), [btn(t(s.lang, "other"), "rg:cl:0")]]);
+  }
+  const askEmail = (chat, s) => { s.step = "reg_email"; return send(chat, t(s.lang, "askEmail"), [[btn(t(s.lang, "skip"), "rg:skip:email")]]); };
+  const askPhone = (chat, s) => { s.step = "reg_phone"; return tg.sendMessage(chat, t(s.lang, "askPhone"), { keyboard: [[{ text: t(s.lang, "sharePhone"), request_contact: true }], [t(s.lang, "skip")]] }); };
+  async function regSummary(chat, s) {
+    s.step = "reg_confirm";
+    const list = await allCountries(), c = list.find((x) => x.code === s.reg.country), N = t(s.lang, "none");
+    await tg.sendMessage(chat, t(s.lang, "regSaved"), { removeKeyboard: true });
+    return send(chat, t(s.lang, "regSummary", { name: s.reg.name, country: c ? `${flag(c.code)} ${c.name}` : s.reg.country, email: s.reg.email || N, phone: s.reg.phone || N }), [[btn(t(s.lang, "confirm"), "rg:ok"), btn(t(s.lang, "redo"), "rg:redo")]]);
+  }
+  async function regFinish(chat, s, from) {
+    const r = s.reg, after = s.afterReg;
+    await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true });
+    s.country = r.country;
+    await menu(chat, s, from, t(s.lang, "regDone"));
+    if (after === "buy") return startBuy(chat, s, from);
+  }
+
+  // ---- Pantallas del cliente ----
+  async function myPayments(chat, s, from) {
+    const { payments } = await api.payments(from.id);
+    if (!payments.length) return send(chat, t(s.lang, "noPayments"));
+    const lines = payments.map((p) => t(s.lang, "payLine", { icon: PAY_ICON[p.state] || "•", date: day(p.createdAt), amount: money(p), state: t(s.lang, `st_${p.state}`) }));
+    return send(chat, `${t(s.lang, "payTitle")}\n\n${lines.join("\n")}`);
+  }
+  const subLabel = (x) => x.label || x.plan_name || x.id.slice(0, 6);
+  const statusOf = (L, x) => t(L, `s_${x.status === "suspended" ? "suspended" : x.phase === "grace" ? "grace" : x.phase === "expired" ? "expired" : "active"}`);
+  const daysText = (L, iso) => { const n = Math.ceil((new Date(iso) - Date.now()) / 86400e3); return n > 0 ? t(L, "daysLeft", { n }) : n === 0 ? t(L, "today") : t(L, "daysOver", { n: -n }); };
+  async function myVpn(chat, s, from) {
+    const p = await profile(s, from);
+    if (!p.subs.length) return send(chat, t(s.lang, "noVpn"), [[btn(t(s.lang, "kb_plans"), "m:buy")]]);
+    const lines = p.subs.map((x) => t(s.lang, "vpnLine", { label: subLabel(x), status: statusOf(s.lang, x), date: day(x.expires_at), days: daysText(s.lang, x.expires_at) }));
+    const rows = p.subs.map((x) => [btn(`📲 ${subLabel(x)}`, `qr:${x.id}`)]);
+    rows.push([btn(t(s.lang, "renewBtn"), "m:buy")]);
+    return send(chat, `${t(s.lang, "vpnTitle")}\n\n${lines.join("\n\n")}`, rows);
+  }
+  async function sendConfig(chat, s, from, id) {
+    const { url } = await api.link(id, from.id);
+    const caption = `${t(s.lang, "configCaption")}\n\n${url}`;
+    try { return await tg.sendPhoto(chat, await api.qr(id, from.id), caption); }
+    catch { return send(chat, caption); }
+  }
+  async function configFlow(chat, s, from) {
+    const p = await profile(s, from);
+    if (!p.subs.length) return send(chat, t(s.lang, "noVpn"), [[btn(t(s.lang, "kb_plans"), "m:buy")]]);
+    if (p.subs.length === 1) return sendConfig(chat, s, from, p.subs[0].id);
+    return send(chat, t(s.lang, "configPick"), p.subs.map((x) => [btn(`📲 ${subLabel(x)} · ${day(x.expires_at)}`, `qr:${x.id}`)]));
+  }
+  const supportScreen = (chat, s) => send(chat, t(s.lang, "supportText", { support: cfg.supportUrl ? `: ${cfg.supportUrl}` : "" }), cfg.supportUrl ? [[{ text: t(s.lang, "supportBtn"), url: cfg.supportUrl }]] : undefined);
+  const manageScreen = (chat, s) => send(chat, t(s.lang, "manageText"), [[btn(t(s.lang, "manageRenew"), "m:buy")], [btn(t(s.lang, "manageConfig"), "m:cfg")], [btn(t(s.lang, "manageHelp"), "m:help")]]);
+  const langScreen = (chat, s) => send(chat, t(s.lang, "chooseLang"), [LANGS.map((l) => btn(l.toUpperCase(), `l:${l}`))]);
+
+  async function adminMenu(chat, s, from) {
+    if (!isAdmin(from.id)) return send(chat, t(s.lang, "notAdmin"));
+    const st = await api.adminStats(String(from.id));
+    return send(chat, t(s.lang, "adminTitle"), [[btn(t(s.lang, "adminPending", { n: st.pending_payments }), "ap:list")], [btn(t(s.lang, "adminStats"), "ap:stats")]]);
+  }
+  async function adminStats(chat, s, from) {
+    const st = await api.adminStats(String(from.id)), ph = st.phases || {};
+    return send(chat, t(s.lang, "statsText", { clients: st.clients, registered: st.registered, subs: st.subscriptions, active: ph.active || 0, grace: ph.grace || 0, expired: ph.expired || 0, suspended: ph.suspended || 0, pending: st.pending_payments }));
+  }
+
+  async function runKey(key, chat, s, from) {
+    reset(s);
+    switch (key) {
+      case "kb_plans": case "kb_renew": return startBuy(chat, s, from);
+      case "kb_support": return supportScreen(chat, s);
+      case "kb_payments": return myPayments(chat, s, from);
+      case "kb_vpn": return myVpn(chat, s, from);
+      case "kb_config": return configFlow(chat, s, from);
+      case "kb_manage": return manageScreen(chat, s);
+      case "kb_register": s.afterReg = null; return startReg(chat, s, from);
+      case "kb_lang": return langScreen(chat, s);
+      case "kb_admin": return adminMenu(chat, s, from);
+    }
+  }
 
   async function showCountries(chat, s) {
     s.step = "country";
@@ -41,7 +208,7 @@ function createBot({ tg, api, cfg }) {
   }
 
   async function createOrder(chat, s, from) {
-    const body = { plan_id: s.plan, country: s.country, method_id: s.method, lang: s.lang, source: "telegram", client: { name: [from.first_name, from.last_name].filter(Boolean).join(" ") || from.username || "Telegram", telegram_id: from.id } };
+    const body = { plan_id: s.plan, country: s.country, method_id: s.method, lang: s.lang, source: "telegram", client: { name: [from.first_name, from.last_name].filter(Boolean).join(" ") || from.username || "Telegram", telegram_id: from.id, telegram_username: from.username || "" } };
     if (s.mode && s.mode !== "new") { body.renew_mode = s.mode; body.subscription_id = s.subId; } else if (s.mode === "new") body.renew_mode = "new";
     const { order } = await api.createOrder(body);
     s.orderId = order.id; s.step = null;
@@ -90,33 +257,49 @@ function createBot({ tg, api, cfg }) {
     const s = sess(chat, from), [k, ...r] = String(cb.data || "").split(":"), v = r.join(":");
     await tg.answerCallback(cb.id);
     const L = s.lang;
+    if (k === "ap") {
+      if (!isAdmin(from.id)) return;
+      const [kind, ...rest] = v.split(":");
+      if (kind === "list") return adminList(chat, from);
+      if (kind === "stats") return adminStats(chat, s, from);
+      return adminAction(cb, kind, rest.join(":"));
+    }
     switch (k) {
       case "m":
-        if (v === "menu") return menu(chat, s);
-        if (v === "buy" || v === "buy2") {
-          reset(s); if (v === "buy2") delete s.country;
-          if (!s.country) { try { const { client } = await api.subscriptions(from.id, L); if (client && client.country) s.country = client.country; } catch { /* sin cliente */ } }
-          return s.country ? showPlans(chat, s, from) : showCountries(chat, s);
-        }
-        if (v === "subs") return mySubs(chat, s, from);
-        if (v === "help") return send(chat, t(L, "helpText", { support: cfg.supportUrl ? `: ${cfg.supportUrl}` : "" }), [backRow(L)]);
-        if (v === "lang") return send(chat, t(L, "chooseLang"), [LANGS.map((l) => btn(l.toUpperCase(), `l:${l}`))]);
+        if (v === "menu") return menu(chat, s, from);
+        if (v === "buy" || v === "buy2") return startBuy(chat, s, from, { change: v === "buy2" });
+        if (v === "subs") return myVpn(chat, s, from);
+        if (v === "cfg") return configFlow(chat, s, from);
+        if (v === "help") return supportScreen(chat, s);
+        if (v === "lang") return langScreen(chat, s);
         break;
-      case "l": if (norm(v)) { s.lang = v; return menu(chat, s); } break;
+      case "rg": {
+        const [a, b] = v.split(":");
+        if (a === "noop") return;
+        if (a === "name" && s.step === "reg_name") { s.reg.name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim().slice(0, 100); return regCountry(chat, s, from); }
+        if (a === "cl" && s.reg) return regCountryList(chat, s, Number(b) || 0);
+        if (a === "cy" && s.reg) { s.reg.country = b; return askEmail(chat, s); }
+        if (a === "skip" && s.reg && s.step === "reg_email") { s.reg.email = ""; return askPhone(chat, s); }
+        if (a === "redo") return startReg(chat, s, from);
+        if (a === "ok" && s.reg && s.step === "reg_confirm") return regFinish(chat, s, from);
+        return menu(chat, s, from);
+      }
+      case "qr": return sendConfig(chat, s, from, v);
+      case "l": if (norm(v)) { s.lang = v; return menu(chat, s, from); } break;
       case "c": s.country = v; return showPlans(chat, s, from);
       case "p": {
-        const plan = s.cat && s.cat.plans.find((x) => x.id === v); if (!plan) return menu(chat, s);
+        const plan = s.cat && s.cat.plans.find((x) => x.id === v); if (!plan) return menu(chat, s, from);
         s.plan = v; s.step = "method";
         return send(chat, t(L, "chooseMethod"), [...s.cat.methods.map((m) => [btn(m.name, `y:${m.id}`)]), backRow(L)]);
       }
-      case "y": if (!s.plan) return menu(chat, s); s.method = v; return afterMethod(chat, s, from);
+      case "y": if (!s.plan) return menu(chat, s, from); s.method = v; return afterMethod(chat, s, from);
       case "r":
-        if (!s.method) return menu(chat, s);
+        if (!s.method) return menu(chat, s, from);
         s.mode = v;
         if (v === "new") return createOrder(chat, s, from);
         if (s.subs.length === 1) { s.subId = s.subs[0].id; return createOrder(chat, s, from); }
         return send(chat, t(L, "chooseSub"), [...s.subs.map((x) => [btn(`${x.label || x.plan_name || x.id.slice(0, 6)} · ${day(x.expires_at)}`, `s:${x.id}`)]), backRow(L)]);
-      case "s": if (!s.mode) return menu(chat, s); s.subId = v; return createOrder(chat, s, from);
+      case "s": if (!s.mode) return menu(chat, s, from); s.subId = v; return createOrder(chat, s, from);
       case "paid": s.orderId = v; s.step = "ref"; return send(chat, t(L, "sendRef"), [backRow(L)]);
       case "st": return orderStatus(chat, s, v);
       case "ln": {
@@ -124,32 +307,60 @@ function createBot({ tg, api, cfg }) {
         return send(chat, `${t(L, "linkIs")}\n${url}`, [backRow(L)]);
       }
     }
-    return menu(chat, s);
+    return menu(chat, s, from);
   }
 
   async function onMessage(m) {
     if (!m.chat || m.chat.type !== "private" || !m.from || m.from.is_bot) return;
-    const chat = m.chat.id, s = sess(chat, m.from), L = s.lang;
+    const chat = m.chat.id, from = m.from, s = sess(chat, from), L = s.lang;
     const text = String(m.text || "").trim();
-    if (/^\/(start|menu)\b/.test(text)) return menu(chat, s);
-    if (/^\/lang\b/.test(text)) return send(chat, t(L, "chooseLang"), [LANGS.map((l) => btn(l.toUpperCase(), `l:${l}`))]);
+    if (/^\/id\b/.test(text)) return send(chat, `Tu ID de Telegram: ${from.id}`);
+    if (isAdmin(from.id)) {
+      if (s.step === "rejreason" && s.rejId) {
+        const id = s.rejId, mid = s.rejMsg; reset(s);
+        const out = await api.adminReject(id, String(from.id), /^\/skip\b/.test(text) ? "" : text.slice(0, 200));
+        if (mid) await tg.clearButtons(chat, mid);
+        return send(chat, `❌ Pago rechazado${out.payment.client ? ": " + out.payment.client.name : ""}. Se avisó al cliente.`);
+      }
+      if (/^\/pendientes\b/.test(text)) return adminList(chat, from);
+      if (/^\/admin\b/.test(text)) return adminMenu(chat, s, from);
+    }
+    if (/^\/(start|menu)\b/.test(text)) return menu(chat, s, from);
+    if (/^\/lang\b/.test(text)) return langScreen(chat, s);
+    const key = labelMap.get(text);
+    if (key) return runKey(key, chat, s, from);
+    if (s.step === "reg_name") {
+      if (text.length < 2 || text.length > 100 || text.startsWith("/")) return send(chat, t(L, "badName"));
+      s.reg.name = text; return regCountry(chat, s, from);
+    }
+    if (s.step === "reg_country" && text) return regCountrySearch(chat, s, text);
+    if (s.step === "reg_email") {
+      if (!EMAIL.test(text)) return send(chat, t(L, "badEmail"), [[btn(t(L, "skip"), "rg:skip:email")]]);
+      s.reg.email = text.toLowerCase(); return askPhone(chat, s);
+    }
+    if (s.step === "reg_phone") {
+      if (text === t(L, "skip")) { s.reg.phone = ""; return regSummary(chat, s); }
+      const ph = String((m.contact && m.contact.phone_number) || text).replace(/[^\d+]/g, "");
+      if (!PHONE.test(ph)) return send(chat, t(L, "badPhone"));
+      s.reg.phone = ph.startsWith("+") ? ph : `+${ph}`; return regSummary(chat, s);
+    }
     if (s.step === "ref" && s.orderId) {
-      let ref = text;
+      let ref = text, evidence_msg;
       if (m.photo || m.document) {
-        if (cfg.adminChatId) { try { await tg.copyMessage(cfg.adminChatId, chat, m.message_id, `Orden ${s.orderId} · ${m.from.id}`); } catch { /* el admin no recibió la copia */ } ref = ref || "captura enviada por Telegram"; }
+        if ((cfg.adminIds || []).length) { evidence_msg = { chat_id: chat, message_id: m.message_id }; ref = ref || "captura enviada por Telegram"; }
         else if (!ref) return send(chat, t(L, "refNeedText"));
       }
       if (!ref) return send(chat, t(L, "refNeedText"));
-      await api.report(s.orderId, { reference: ref.slice(0, 200) });
+      await api.report(s.orderId, { reference: ref.slice(0, 200), evidence_msg });
       const id = s.orderId; reset(s);
-      return send(chat, t(L, "refThanks"), [[btn(t(L, "status"), `st:${id}`)], backRow(L)]);
+      return send(chat, t(L, "refThanks"), [[btn(t(L, "status"), `st:${id}`)]]);
     }
     if (s.step === "country" && /^[A-Za-z]{2}$/.test(text)) {
       const code = text.toUpperCase();
       if (s.countryList && !s.countryList.has(code)) return send(chat, t(L, "badCountry"));
-      s.country = code; return showPlans(chat, s, m.from);
+      s.country = code; return showPlans(chat, s, from);
     }
-    return send(chat, t(L, "unknown"), menuRows(L));
+    return menu(chat, s, from, t(L, "unknown"));
   }
 
   // Cada actualización se maneja aislada: un error nunca tumba el bot ni deja al cliente sin respuesta.
@@ -169,7 +380,15 @@ function createBot({ tg, api, cfg }) {
     const { items } = await api.claim("telegram", 20);
     let sent = 0;
     for (const it of items) {
-      try { await tg.sendMessage(it.to, it.text, { rows: [[btn(t(norm(it.lang) || "es", "buy"), "m:buy")]] }); await api.ack(it.id, { ok: true }); sent++; }
+      try {
+        if (String(it.kind || "").startsWith("admin")) {
+          const rows = (it.actions || []).length ? [(it.actions).map((a) => btn(a.text, a.data))] : undefined;
+          let done = false;
+          if (it.copy_from) { try { await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
+          if (!done) await tg.sendMessage(it.to, it.text, { rows });
+        } else await tg.sendMessage(it.to, it.text, { rows: [[btn(t(norm(it.lang) || "es", "buy"), "m:buy")]] });
+        await api.ack(it.id, { ok: true }); sent++;
+      }
       catch (e) {
         await api.ack(it.id, { ok: false, error: e.message, permanent: !!e.blocked }).catch(() => {});
         if (e.retryAfter) await new Promise((r) => setTimeout(r, Math.min(e.retryAfter, 30) * 1000));

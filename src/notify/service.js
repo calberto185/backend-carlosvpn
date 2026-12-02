@@ -91,7 +91,7 @@ async function claim(db, { channel, limit = 20, now = Date.now() }) {
     if (out.length >= lim) break;
     if (d.attempts >= MAX_ATTEMPTS) { await db.collection("outbox").updateOne({ id: d.id, attempts: d.attempts }, { $set: { state: "failed", error: d.error || "demasiados intentos", updatedAt: new Date(now) } }); continue; }
     const r = await db.collection("outbox").updateOne({ id: d.id, state: d.state, attempts: d.attempts }, { $set: { state: "sending", attempts: d.attempts + 1, lease_until: now + LEASE_MS, updatedAt: new Date(now) } });
-    if (r.matchedCount) out.push({ id: d.id, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text });
+    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null });
   }
   return out;
 }

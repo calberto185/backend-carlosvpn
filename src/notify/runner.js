@@ -1,6 +1,7 @@
 // Tarea periódica del ciclo de vida: suspende vencidas, encola avisos, descarta los viejos y envía correos.
 const { suspendExpired } = require("../admin/lifecycle");
 const svc = require("./service");
+const admin = require("./admin");
 const { dispatchEmail } = require("./email");
 
 async function tick(db, cfg, { fetchImpl, transport, now } = {}) {
@@ -8,6 +9,7 @@ async function tick(db, cfg, { fetchImpl, transport, now } = {}) {
   const step = async (name, fn) => { try { return await fn(); } catch (e) { out.errors.push(`${name}: ${e.message}`); console.error(`[lifecycle] ${name}:`, e.message); return null; } };
   out.suspended = (await step("suspender", () => suspendExpired(db, cfg, { fetchImpl, now }))) || [];
   out.queued = (await step("avisos", () => svc.enqueueDue(db, cfg, { now }))) || [];
+  await step("pendientes", () => admin.enqueueStaleSummary(db, cfg, { now }));
   out.expired = (await step("descartar", () => svc.expireStale(db, { now }))) || 0;
   out.email = await step("correo", () => dispatchEmail(db, cfg, { transport }));
   return out;

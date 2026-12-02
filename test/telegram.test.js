@@ -16,9 +16,10 @@ const { createTg } = require("../src/bots/telegram/tg");
 const { S, LANGS } = require("../src/bots/telegram/strings");
 
 const SVC = "s".repeat(40), PW = "una-clave-larga-123";
-const CFG = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", supportUrl: "", publicBaseUrl: "https://vpn.carlosvm.me", defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 100, upstreamTimeoutMs: 500, subUpdateIntervalHours: 6, encryptionKey: "ab".repeat(32), paymentHoldHours: 24, serviceKey: SVC, graceDays: 3, notifyDays: [3, 2, 1, -1, -2, -3], smtp: {} };
+const BASE = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", supportUrl: "", publicBaseUrl: "https://vpn.carlosvm.me", defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 100, upstreamTimeoutMs: 500, subUpdateIntervalHours: 6, encryptionKey: "ab".repeat(32), paymentHoldHours: 24, serviceKey: SVC, graceDays: 3, notifyDays: [3, 2, 1, -1, -2, -3], smtp: {} };
 
-async function boot(t, botCfg = {}) {
+async function boot(t, botCfg = {}, { admins = [], register = true } = {}) {
+  const CFG = { ...BASE, adminTelegramIds: admins };
   const db = memDb(); await rolesSvc.seedRoles(db); await countries.seedCountries(db);
   await auth.createUser(db, { email: "admin@test.com", password: PW, role: "admin" });
   const stub = await stubPanel(t);
@@ -32,17 +33,21 @@ async function boot(t, botCfg = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = createApi({ baseUrl: base, serviceKey: SVC });
   const out = []; // lo que el bot "envía" a Telegram
-  const tg = { sendMessage: async (chat, text, o = {}) => { if (tg.fail) throw tg.fail; out.push({ chat, text, rows: o.rows || [] }); return {}; }, answerCallback: async () => {}, copyMessage: async (...a) => { out.push({ copy: a }); } };
-  const bot = createBot({ tg, api, cfg: { ...CFG, defaultLang: "es", ...botCfg } });
-  const U = { id: 111, first_name: "Juan", language_code: "es" };
+  const tg = { sendMessage: async (chat, text, o = {}) => { if (tg.fail) throw tg.fail; out.push({ chat, text, rows: o.rows || [], keyboard: o.keyboard || null, removeKeyboard: !!o.removeKeyboard }); return {}; }, sendPhoto: async (chat, buf, caption) => { out.push({ chat, text: caption, rows: [], photo: buf }); return {}; }, answerCallback: async () => {}, clearButtons: async () => {}, copyMessage: async (...a) => { out.push({ copy: a }); } };
+  if (register) await api.register({ telegram_id: 111, telegram_username: "juanvpn", name: "Juan", country: "PE", email: "juan@test.com", lang: "es", tc: true });
+  const bot = createBot({ tg, api, cfg: { ...CFG, defaultLang: "es", adminIds: admins, ...botCfg } });
+  const U = { id: 111, first_name: "Juan", username: "juanvpn", language_code: "es" };
   let n = 0;
   const say = (text, extra = {}) => bot.handleUpdate({ update_id: ++n, message: { message_id: n, chat: { id: 111, type: "private" }, from: U, text, ...extra } });
   const tap = (data) => bot.handleUpdate({ update_id: ++n, callback_query: { id: String(n), from: U, data, message: { chat: { id: 111, type: "private" }, message_id: 1 } } });
+  const A = { id: 900001, first_name: "Carlos" };
+  const adminSay = (text) => bot.handleUpdate({ update_id: ++n, message: { message_id: n, chat: { id: A.id, type: "private" }, from: A, text } });
+  const adminTap = (data, from = A) => bot.handleUpdate({ update_id: ++n, callback_query: { id: String(n), from, data, message: { chat: { id: from.id, type: "private" }, message_id: 7 } } });
   const last = () => out[out.length - 1];
   const buttons = () => last().rows.flat().map((b) => b.callback_data || b.url);
   const call = (path, { method = "GET", body, token } = {}) => fetch(base + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const adm = async () => (await (await call("/api/auth/login", { method: "POST", body: { email: "admin@test.com", password: PW, mode: "token" } })).json()).token;
-  return { db, bot, tg, out, say, tap, last, buttons, call, adm, api };
+  return { db, bot, tg, out, say, tap, adminSay, adminTap, last, buttons, call, adm, api, cfg: CFG };
 }
 
 test("cadenas del bot: los 7 idiomas tienen las mismas claves y ninguna variable rota", () => {
@@ -55,9 +60,8 @@ test("cadenas del bot: los 7 idiomas tienen las mismas claves y ninguna variable
 
 test("compra completa por Telegram: país → plan → método → orden → 'ya pagué' → admin confirma → el aviso con el enlace sale por la cola", async (t) => {
   const s = await boot(t);
-  await s.say("/start"); assert.ok(s.buttons().includes("m:buy"));
-  await s.tap("m:buy"); assert.ok(s.buttons().includes("c:PE"), "ofrece países");
-  await s.tap("c:PE"); assert.ok(s.buttons().includes("p:mensual")); assert.match(s.last().rows[0][0].text, /18 PEN/);
+  await s.say("/start"); assert.ok(s.last().keyboard, "el menú es un teclado fijo");
+  await s.say("🌐 Ver planes"); assert.ok(s.buttons().includes("p:mensual"), "ya registrado: va directo a los planes de su país"); assert.match(s.last().rows[0][0].text, /18 PEN/);
   await s.tap("p:mensual"); assert.ok(s.buttons().includes("y:yape"));
   await s.tap("y:yape"); // sin suscripciones previas → crea la orden directo
   assert.match(s.last().text, /18 PEN/); assert.match(s.last().text, /987654321/);
@@ -76,8 +80,8 @@ test("compra completa por Telegram: país → plan → método → orden → 'ya
   assert.equal(await s.bot.pump(), 0, "ya confirmado, no se repite");
   assert.equal((await s.db.collection("outbox").find({}).toArray())[0].state, "sent");
   // ya tiene suscripción: "Mis suscripciones" y su enlace
-  await s.tap("m:subs"); assert.match(s.last().text, /activa/); const ln = s.buttons().find((b) => b.startsWith("ln:"));
-  await s.tap(ln); assert.match(s.last().text, /\/s\//);
+  await s.tap("m:subs"); assert.match(s.last().text, /activa/); const qr = s.buttons().find((b) => b.startsWith("qr:"));
+  await s.tap(qr); assert.match(s.last().text, /\/s\//); assert.ok(s.last().photo && s.last().photo.length > 100, "manda el QR como imagen");
 });
 
 test("con una suscripción previa ofrece mantener / reemplazar / adicional y manda el modo al backend", async (t) => {
@@ -100,8 +104,8 @@ test("seguridad y robustez: no cae ante errores, solo chats privados, enlace sol
   await s.bot.handleUpdate({ update_id: 1, message: { chat: { id: -5, type: "group" }, from: { id: 9 }, text: "/start" } });
   assert.equal(s.out.length, 0, "ignora grupos");
   await s.tap("ln:no-existe"); assert.match(s.last().text, /Algo salió mal/);
-  await s.tap("p:mensual"); assert.ok(s.buttons().includes("m:buy"), "sin contexto vuelve al menú");
-  await s.tap("m:buy"); await s.say("zz"); assert.match(s.last().text, /no está disponible/);
+  await s.tap("p:mensual"); assert.ok(s.last().keyboard, "sin contexto vuelve al menú");
+  await s.tap("m:buy2"); assert.ok(s.buttons().includes("c:PE"), "ofrece países"); await s.say("zz"); assert.match(s.last().text, /no está disponible/);
   await s.say("pe"); assert.ok(s.buttons().includes("p:mensual"), "acepta el código escrito");
   await s.tap("p:mensual"); await s.tap("y:yape");
   const id = (await s.db.collection("payments").find({}).toArray())[0].id;
@@ -109,13 +113,65 @@ test("seguridad y robustez: no cae ante errores, solo chats privados, enlace sol
   assert.match(s.last().text, /texto/, "sin chat de admin no se puede aceptar solo una foto");
 });
 
-test("capturas: con TELEGRAM_ADMIN_CHAT_ID se copian al admin y la orden pasa a verificación", async (t) => {
-  const s = await boot(t, { adminChatId: "777" });
+test("atención de pagos: el admin recibe la captura con botones, confirma o rechaza desde Telegram y el cliente recibe su aviso", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  const order = async () => { await s.tap("m:buy"); await s.tap("c:PE"); await s.tap("p:mensual"); await s.tap("y:yape"); if (s.buttons().includes("r:new")) await s.tap("r:new"); const rows = await s.db.collection("payments").find({}).toArray(); const id = rows[rows.length - 1].id; await s.tap(`paid:${id}`); return id; };
+  const id1 = await order(); await s.say("", { photo: [{}], message_id: 55 });
+  const p1 = await s.db.collection("payments").findOne({ id: id1 });
+  assert.equal(p1.state, "verifying"); assert.deepEqual(p1.evidence_msg, { chat_id: 111, message_id: 55 });
+  assert.equal(await s.bot.pump(), 1);
+  const cp = s.out.find((o) => o.copy); assert.deepEqual(cp.copy.slice(0, 3), ["900001", 111, 55]);
+  assert.match(cp.copy[3], /Pago por atender/); assert.match(cp.copy[3], /Juan/); assert.match(cp.copy[3], new RegExp(id1));
+  assert.deepEqual(cp.copy[4][0].map((b) => b.callback_data), [`ap:c:${id1}`, `ap:r:${id1}`]);
+  // alguien que no es admin no puede usar los botones
+  await s.adminTap(`ap:c:${id1}`, { id: 555 }); assert.equal((await s.db.collection("payments").findOne({ id: id1 })).state, "verifying");
+  // confirmar
+  await s.adminTap(`ap:c:${id1}`); assert.match(s.last().text, /Pago confirmado/); assert.match(s.last().text, /Entregado/);
+  assert.equal((await s.db.collection("payments").findOne({ id: id1 })).confirmed_by, "telegram:900001");
+  await s.bot.pump(); assert.ok(s.out.some((o) => o.chat === "111" && /pago confirmado/.test(o.text)), "el cliente recibe su enlace");
+  await s.adminTap(`ap:c:${id1}`); assert.match(s.last().text, /Ya estaba confirmado/, "doble clic no entrega dos veces");
+  // rechazar con motivo
+  const id2 = await order(); await s.say("OP-999");
+  await s.bot.pump(); assert.match(s.last().text, /OP-999/);
+  await s.adminTap(`ap:r:${id2}`); assert.match(s.last().text, /motivo/);
+  await s.adminSay("monto incorrecto"); assert.match(s.last().text, /rechazado/);
+  const p2 = await s.db.collection("payments").findOne({ id: id2 }); assert.equal(p2.state, "rejected"); assert.equal(p2.reject_reason, "monto incorrecto");
+  await s.bot.pump(); assert.ok(s.out.some((o) => o.chat === "111" && /monto incorrecto/.test(o.text)), "el cliente ve el motivo");
+  // /pendientes y /id
+  const id3 = await order(); await s.say("OP-3");
+  await s.adminSay("/pendientes"); assert.ok(s.out.some((o) => o.chat === 900001 && o.text.includes(id3) && o.rows.flat().some((b) => b.callback_data === `ap:c:${id3}`)));
+  await s.say("/id"); assert.match(s.last().text, /111/);
+  await s.adminSay("/skip"); // sin paso pendiente no hace nada raro
+});
+
+test("el backend exige que quien confirma sea admin y la alerta de pendientes viejos sale una vez por hora", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  const adminSvc = require("../src/notify/admin");
   await s.tap("m:buy"); await s.tap("c:PE"); await s.tap("p:mensual"); await s.tap("y:yape");
-  const id = (await s.db.collection("payments").find({}).toArray())[0].id;
-  await s.tap(`paid:${id}`); await s.say("", { photo: [{}], message_id: 55 });
-  assert.ok(s.out.some((o) => o.copy && o.copy[0] === "777"));
+  const id = (await s.db.collection("payments").find({}).toArray())[0].id; await s.tap(`paid:${id}`); await s.say("OP-1");
+  await assert.rejects(s.api.adminConfirm(id, "123456"), (e) => e.status === 403);
+  await assert.rejects(s.api.adminPayments(""), (e) => e.status === 403);
   assert.equal((await s.db.collection("payments").findOne({ id })).state, "verifying");
+  const now = Date.now();
+  assert.deepEqual(await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now }), [], "recién reportado: aún no es viejo");
+  const later = now + 31 * 60e3;
+  assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later })).length, 1);
+  assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later + 60e3 })).length, 0, "misma hora: no repite");
+  assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later + 3600e3 })).length, 1, "a la hora siguiente vuelve a avisar");
+  const item = (await s.db.collection("outbox").find({ kind: "admin_stale" }).toArray())[0];
+  assert.match(item.text, /Pagos sin atender: 1/); assert.match(item.text, /Juan/);
+});
+
+test("panel: contador 'por atender' y cada pago trae quién es el cliente", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  const adm = await s.adm();
+  assert.deepEqual(await (await s.call("/api/payments/summary", { token: adm })).json(), { attention: 0, oldest_minutes: 0 });
+  await s.tap("m:buy"); await s.tap("c:PE"); await s.tap("p:mensual"); await s.tap("y:yape");
+  const id = (await s.db.collection("payments").find({}).toArray())[0].id; await s.tap(`paid:${id}`); await s.say("OP-1");
+  const sum = await (await s.call("/api/payments/summary", { token: adm })).json(); assert.equal(sum.attention, 1);
+  const list = await (await s.call("/api/payments?state=verifying", { token: adm })).json();
+  assert.equal(list.payments[0].client.name, "Juan"); assert.equal(list.payments[0].client.telegram_id, 111);
+  assert.equal((await s.call("/api/payments/summary")).status, 401);
 });
 
 test("cola de avisos: bloqueado por el usuario = permanente; error temporal = reintento", async (t) => {
@@ -135,4 +191,57 @@ test("cliente de Telegram: el token no aparece en los errores y 403 se marca com
   await assert.rejects(tg.sendMessage(1, "x"), (e) => e.blocked === true && !e.message.includes("SECRETO"));
   const down = createTg({ token: "123:SECRETO", fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND api.telegram.org/bot123:SECRETO"); } });
   await assert.rejects(down.call("getMe"), (e) => !e.message.includes("SECRETO"));
+});
+
+test("registro en el bot: país sugerido por idioma (no por teléfono), lista completa y búsqueda, datos al CRM, y teclado según perfil", async (t) => {
+  const s = await boot(t, {}, { register: false });
+  await s.say("/start");
+  assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "🆘 Soporte"], ["📝 Crear cuenta", "🌍 Idioma"]], "usuario nuevo: menú mínimo");
+  await s.say("🌐 Ver planes"); assert.match(s.last().text, /nombre/i, "comprar exige registro: empieza por el nombre");
+  await s.tap("rg:name"); assert.match(s.last().text, /¿Tu país es 🇪🇸 .*España|Spain/, "sugiere el país por el idioma de Telegram");
+  await s.tap("rg:cl:0"); assert.ok(s.buttons().some((b) => b.startsWith("rg:cy:")) && s.buttons().includes("rg:cl:1"), "lista paginada con todos los países");
+  await s.say("peru"); assert.ok(s.buttons().includes("rg:cy:PE"), "búsqueda por nombre");
+  await s.tap("rg:cy:PE"); assert.match(s.last().text, /correo/);
+  await s.say("no-es-correo"); assert.match(s.last().text, /no parece válido/);
+  await s.say("Juan@Test.com"); assert.match(s.last().text, /teléfono/); assert.ok(s.last().keyboard[0][0].request_contact, "pide compartir el contacto");
+  await s.say("", { contact: { phone_number: "51987654321" } }); assert.match(s.last().text, /Revisa tus datos/); assert.match(s.last().text, /Peru|Perú/); assert.match(s.last().text, /\+51987654321/);
+  await s.tap("rg:ok");
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  assert.equal(c.country, "PE"); assert.equal(c.email, "juan@test.com"); assert.equal(c.phone, "+51987654321"); assert.equal(c.source, "telegram"); assert.ok(c.registered_at && c.tc_accepted_at);
+  assert.ok(s.out.some((o) => o.keyboard && o.text.includes("Cuenta creada")), "tras registrarse muestra el menú");
+  assert.ok(s.buttons().includes("p:mensual"), "y sigue directo a los planes de su país");
+  // un teclado fijo cancela cualquier paso a medias
+  await s.say("📝 Crear cuenta"); await s.say("🆘 Soporte"); assert.match(s.last().text, /Soporte/);
+  await s.say("/start"); assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "💰 Mis pagos"], ["🆘 Soporte", "🌍 Idioma"]], "registrado sin VPN");
+});
+
+test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admin ve su panel con contadores", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  await s.say("💰 Mis pagos"); assert.match(s.last().text, /no tienes pagos/);
+  await s.say("🌐 Ver planes"); await s.tap("p:mensual"); await s.tap("y:yape");
+  const id = (await s.db.collection("payments").find({}).toArray())[0].id;
+  await s.say("📊 Mi VPN").catch(() => {});
+  await s.tap(`paid:${id}`); await s.say("OP-1");
+  await s.say("💰 Mis pagos"); assert.match(s.last().text, /🔎/); assert.match(s.last().text, /18 PEN/);
+  await s.call(`/api/payments/${id}/confirm`, { method: "POST", token: await s.adm() });
+  await s.say("/start");
+  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma"]], "con VPN: menú completo");
+  await s.say("📊 Mi VPN"); assert.match(s.last().text, /Estado: activa/); assert.match(s.last().text, /quedan \d+ días/);
+  await s.say("📲 Config y QR"); assert.ok(s.last().photo, "una sola suscripción: manda enlace + QR directo"); assert.match(s.last().text, /\/s\//);
+  await s.say("⚙️ Gestionar"); assert.deepEqual(s.buttons(), ["m:buy", "m:cfg", "m:help"]);
+  await s.say("🛠 Admin"); assert.match(s.last().text, /No tienes acceso/, "un cliente no ve el panel de admin");
+  await s.adminSay("/admin"); assert.match(s.last().text, /Panel de administración/); assert.deepEqual(s.buttons(), ["ap:list", "ap:stats"]);
+  await s.adminTap("ap:stats"); assert.match(s.last().text, /Clientes: 1/); assert.match(s.last().text, /Activas: 1/);
+});
+
+test("registro por la API: país obligatorio y válido, no duplica clientes, el teléfono se valida", async (t) => {
+  const s = await boot(t, {}, { register: false });
+  const post = (b) => s.api.register(b).then((x) => ({ ok: true, x }), (e) => ({ ok: false, status: e.status }));
+  assert.equal((await post({ telegram_id: 5, name: "Ana", country: "ZZ" })).status, 400);
+  assert.equal((await post({ telegram_id: 5, name: "Ana", country: "PE", phone: "abc" })).status, 400);
+  assert.equal((await post({ name: "Ana", country: "PE" })).status, 400);
+  assert.equal((await post({ telegram_id: 5, name: "Ana", country: "RU", phone: "+7 999 123-45-67" })).ok, true);
+  assert.equal((await post({ telegram_id: 5, name: "Ana B", country: "PE" })).ok, true);
+  const all = await s.db.collection("clients").find({ telegram_id: 5 }).toArray();
+  assert.equal(all.length, 1); assert.equal(all[0].name, "Ana B"); assert.equal(all[0].country, "PE");
 });

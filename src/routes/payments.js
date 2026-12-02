@@ -48,14 +48,26 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
   }));
 
   // --- Órdenes de pago ---
+  // Con quién es cada orden (nombre, @usuario, contacto) para atender sin abrir cada una.
+  const withClient = async (list) => {
+    const ids = [...new Set(list.map((p) => p.client_id).filter(Boolean))];
+    const cs = new Map((await Promise.all(ids.map((id) => db.collection("clients").findOne({ id })))).filter(Boolean).map((c) => [c.id, c]));
+    return list.map((p) => { const c = cs.get(p.client_id); return { ...p, client: c ? { id: c.id, name: c.name, telegram_id: c.telegram_id || null, telegram_username: c.telegram_username || "", email: c.email || "", whatsapp: c.whatsapp || "", country: c.country || "" } : null }; });
+  };
   r.get("/api/payments", requirePerm("payments", "view"), wrap(async (req, res) => {
     const { state, client_id, q, limit } = req.query;
-    res.json({ payments: (await payments.listPayments(db, { state, client_id, q, limit })).map(payments.present) });
+    res.json({ payments: await withClient((await payments.listPayments(db, { state, client_id, q, limit })).map(payments.present)) });
+  }));
+  // Contador para el menú: cuántos pagos esperan revisión y desde hace cuánto el más antiguo.
+  r.get("/api/payments/summary", requirePerm("payments", "view"), wrap(async (_req, res) => {
+    const rows = await payments.listPayments(db, { state: "verifying", limit: 500 });
+    const oldest = rows.length ? Math.max(...rows.map((p) => Date.now() - new Date(p.updatedAt).getTime())) : 0;
+    res.json({ attention: rows.length, oldest_minutes: Math.round(oldest / 60e3) });
   }));
   r.get("/api/payments/:id", requirePerm("payments", "view"), wrap(async (req, res) => {
     const p = await payments.getPayment(db, req.params.id);
     if (!p) return res.status(404).json({ error: "not_found" });
-    res.json({ payment: payments.present(p) });
+    res.json({ payment: (await withClient([payments.present(p)]))[0] });
   }));
   // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
   r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {
