@@ -198,7 +198,8 @@ test("registro en el bot: país sugerido por idioma (no por teléfono), lista co
   await s.say("/start");
   assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "🆘 Soporte"], ["📝 Crear cuenta", "🌍 Idioma"]], "usuario nuevo: menú mínimo");
   await s.say("🌐 Ver planes"); assert.match(s.last().text, /nombre/i, "comprar exige registro: empieza por el nombre");
-  await s.tap("rg:name"); assert.match(s.last().text, /¿Tu país es 🇪🇸 .*España|Spain/, "sugiere el país por el idioma de Telegram");
+  await s.tap("rg:name"); assert.match(s.last().text, /países donde atendemos/, "su idioma (España) no es un país donde vendemos: muestra primero los que sí");
+  assert.ok(s.buttons().includes("rg:cy:PE") && s.buttons().includes("rg:cl:0"));
   await s.tap("rg:cl:0"); assert.ok(s.buttons().some((b) => b.startsWith("rg:cy:")) && s.buttons().includes("rg:cl:1"), "lista paginada con todos los países");
   await s.say("peru"); assert.ok(s.buttons().includes("rg:cy:PE"), "búsqueda por nombre");
   await s.tap("rg:cy:PE"); assert.match(s.last().text, /correo/);
@@ -296,4 +297,16 @@ test("admin en el bot: clientes por estado con paginación y búsqueda, ficha, s
   await assert.rejects(s.api.adminSub("555", sub.id, "suspend"), (e) => e.status === 403);
   await assert.rejects(s.api.adminClients("555", "all", 0), (e) => e.status === 403);
   await assert.rejects(s.api.adminSub("900001", sub.id, "extend", 5), (e) => e.status === 400, "solo 7/30/90/365 días");
+});
+
+test("flujo de compra guiado: pasos numerados, sin callejón sin salida si no hay métodos o país, y el texto suelto no reinicia la compra", async (t) => {
+  const s = await boot(t, { supportUrl: "https://t.me/soporte" });
+  await s.say("🌐 Ver planes"); assert.match(s.last().text, /Paso 1 de 3/); assert.match(s.last().text, /Perú|Peru/);
+  assert.ok(s.buttons().includes("m:buy2"), "se puede cambiar el país");
+  await s.say("efectivo"); assert.match(s.last().text, /botones del mensaje anterior/, "no reinicia ni pierde el progreso");
+  await s.tap("p:mensual"); assert.match(s.last().text, /Paso 2 de 3/); assert.match(s.last().text, /Mensual/); assert.ok(s.buttons().includes("y:yape") && s.buttons().includes("m:buy"));
+  await s.tap("y:yape"); assert.match(s.last().text, /Paso 3 de 3/); assert.match(s.last().text, /1️⃣ Paga 18 PEN con Yape/); assert.match(s.last().text, /2️⃣/);
+  // país donde no vendemos: explica y ofrece salidas
+  await s.tap("m:buy2"); await s.say("ru");
+  assert.match(s.last().text, /no tenemos métodos de pago disponibles/); assert.deepEqual(s.buttons(), ["m:buy2", "m:help", "m:menu"]);
 });
