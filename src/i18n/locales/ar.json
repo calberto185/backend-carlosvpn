@@ -10,5 +10,16 @@
   "auth.invalid_credentials": "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
   "auth.unauthorized": "يرجى تسجيل الدخول للمتابعة.",
   "auth.forbidden": "ليس لديك صلاحية لهذا الإجراء.",
-  "auth.too_many_attempts": "محاولات كثيرة جدًا. يرجى الانتظار قليلًا."
+  "auth.too_many_attempts": "محاولات كثيرة جدًا. يرجى الانتظار قليلًا.",
+  "sub.expired_title": "انتهى الاشتراك",
+  "sub.suspended_title": "الاشتراك معلّق",
+  "sub.revoked_title": "هذا الرابط لم يعد صالحًا",
+  "sub.renew_at": "التجديد: {where}",
+  "sub.support_at": "الدعم: {where}",
+  "sub.renew_button": "تجديد VPN",
+  "sub.expired_info": "انتهى اشتراكك. جدّده لتبقى متصلاً.",
+  "sub.suspended_info": "اشتراكك معلّق. يُرجى التواصل مع الدعم.",
+  "sub.revoked_info": "تغيّر رابطك (مثلاً بعد التجديد). احصل على الرابط الجديد من البوت.",
+  "sub.expiring_info": "ينتهي اشتراكك خلال {days} يوم. جدّده في الوقت المناسب.",
+  "sub.grace_info": "انتهى اشتراكك. متبقٍ {days} يوم سماح."
 }

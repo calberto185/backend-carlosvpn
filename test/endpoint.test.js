@@ -96,11 +96,19 @@ test("502 si ningún panel responde (y también con un proveedor sin implementar
   s.close();
 });
 
-test("403 si la suscripción está vencida o suspendida; cuentas inactivas se ignoran", async () => {
+test("vencida o suspendida: servidores-mensaje sin pedir al panel (o 403 con EXPIRED_RESPONSE=403); cuentas inactivas se ignoran", async () => {
   const a = await start({ sub: { expires_at: new Date(Date.now() - 1000).toISOString() }, routes: {} });
-  assert.equal((await fetch(`${a.base}/s/${a.token}`)).status, 403); a.close();
+  const ra = await fetch(`${a.base}/s/${a.token}`);
+  assert.equal(ra.status, 200); assert.equal(ra.headers.get("x-sub-status"), "expired"); assert.equal(ra.headers.get("x-sub-nodes"), "0");
+  const links = decodeLinks(await ra.text());
+  assert.ok(links.length >= 1 && links.every((l) => l.includes("@0.0.0.0:1")), "no apuntan a ningún nodo");
+  assert.match(decodeURIComponent(links[0]), /Suscripción vencida/);
+  assert.equal(ra.headers.get("sub-expire"), "true");
+  assert.equal(a.calls.length, 0, "no consulta al panel"); a.close();
   const b = await start({ sub: { status: "suspended" }, routes: {} });
-  assert.equal((await fetch(`${b.base}/s/${b.token}`)).status, 403); b.close();
+  const rb = await fetch(`${b.base}/s/${b.token}`); assert.equal(rb.status, 200); assert.equal(rb.headers.get("x-sub-status"), "suspended"); b.close();
+  const x = await start({ sub: { status: "suspended" }, routes: {}, cfg: { ...CFG, expiredResponse: "403" } });
+  assert.equal((await fetch(`${x.base}/s/${x.token}`)).status, 403); x.close();
   const c = await start({ sub: { accounts: [{ panel_id: "p1", short_uuid: "u1", status: "active" }, { panel_id: "p2", short_uuid: "u2", status: "disabled" }] }, routes: { "https://sub1.test/u1": { body: b64("vless://a#1") } } });
   const r = await fetch(`${c.base}/s/${c.token}`); assert.equal(r.status, 200); assert.equal(c.calls.length, 1); c.close();
 });
@@ -130,13 +138,16 @@ test("/health responde", async () => {
   s.close();
 });
 
-test("mensajes de error en el idioma: guardado en la suscripción > ?lang > Accept-Language", async () => {
+test("avisos en el idioma: guardado en la suscripción > ?lang > Accept-Language", async () => {
+  const ann = (r) => Buffer.from(r.headers.get("announce").replace("base64:", ""), "base64").toString();
   const a = await start({ sub: { status: "suspended", language: "bn" }, routes: {} });
   const ra = await fetch(`${a.base}/s/${a.token}?lang=en`, { headers: { "accept-language": "ru" } });
-  assert.equal(ra.status, 403); assert.match((await ra.json()).message, /সাবস্ক্রিপশন/); a.close();
+  assert.equal(ra.status, 200); assert.match(ann(ra), /সাবস্ক্রিপশন/); a.close();
   const b = await start({ sub: { status: "suspended" }, routes: {} });
-  assert.match((await (await fetch(`${b.base}/s/${b.token}?lang=ar`)).json()).message, /اشتراكك/);
-  assert.match((await (await fetch(`${b.base}/s/${b.token}`, { headers: { "accept-language": "hi-IN" } })).json()).message, /सदस्यता/); b.close();
+  assert.match(ann(await fetch(`${b.base}/s/${b.token}?lang=ar`)), /اشتراكك/);
+  assert.match(ann(await fetch(`${b.base}/s/${b.token}`, { headers: { "accept-language": "hi-IN" } })), /सदस्यता/); b.close();
+  const c = await start({ sub: { status: "suspended", language: "bn" }, routes: {}, cfg: { ...CFG, expiredResponse: "403" } });
+  assert.match((await (await fetch(`${c.base}/s/${c.token}`)).json()).message, /সাবস্ক্রিপশন/); c.close();
 });
 
 test("GET /i18n/locales y /i18n/:lang", async () => {
@@ -146,5 +157,31 @@ test("GET /i18n/locales y /i18n/:lang", async () => {
   const zh = await (await fetch(`${s.base}/i18n/zh`)).json();
   assert.equal(zh.strings["lang.choose"], "选择语言");
   assert.equal((await fetch(`${s.base}/i18n/xx`)).status, 404);
+  s.close();
+});
+
+test("Happ recibe el perfil de ruteo; otros clientes no", async () => {
+  const routes = { "https://sub1.test/u1": { body: JSON.stringify([{ remarks: "DE07", outbounds: [] }]) } };
+  const s = await start({ routes });
+  const r = await fetch(`${s.base}/s/${s.token}`, { headers: { "user-agent": "Happ/3.1.0" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-sub-format"), "xray-json");
+  const h = r.headers.get("routing");
+  assert.match(h, /^happ:\/\/routing\/onadd\//);
+  const p = JSON.parse(Buffer.from(h.replace("happ://routing/onadd/", ""), "base64").toString("utf8"));
+  assert.equal(p.Name, "Carlos VPN");
+  assert.match(p.Geositeurl, /roscomvpn-geosite/);
+  assert.ok(p.DirectSites.includes("geosite:category-ru"));
+  assert.ok(p.ProxySites.includes("geosite:youtube"));
+  assert.match(p.LastUpdated, /^\d+$/);
+  const o = await fetch(`${s.base}/s/${s.token}`, { headers: { "user-agent": "FlClashX/0.8" } });
+  assert.equal(o.headers.get("routing"), null);
+  s.close();
+});
+
+test("HAPP_ROUTING=off no envía la cabecera", async () => {
+  const s = await start({ routes: { "https://sub1.test/u1": { body: b64("vless://a#1") } }, cfg: { ...CFG, happRouting: false } });
+  const r = await fetch(`${s.base}/s/${s.token}`, { headers: { "user-agent": "Happ/3.1.0" } });
+  assert.equal(r.headers.get("routing"), null);
   s.close();
 });

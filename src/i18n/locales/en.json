@@ -10,5 +10,16 @@
   "auth.invalid_credentials": "Incorrect email or password.",
   "auth.unauthorized": "Please sign in to continue.",
   "auth.forbidden": "You don't have permission for this action.",
-  "auth.too_many_attempts": "Too many attempts. Please wait a moment."
+  "auth.too_many_attempts": "Too many attempts. Please wait a moment.",
+  "sub.expired_title": "Subscription expired",
+  "sub.suspended_title": "Subscription suspended",
+  "sub.revoked_title": "This link is no longer valid",
+  "sub.renew_at": "Renew: {where}",
+  "sub.support_at": "Support: {where}",
+  "sub.renew_button": "Renew VPN",
+  "sub.expired_info": "Your subscription has expired. Renew to stay connected.",
+  "sub.suspended_info": "Your subscription is suspended. Please contact support.",
+  "sub.revoked_info": "Your link has changed (for example, after renewing). Get the new one from the bot.",
+  "sub.expiring_info": "Your subscription expires in {days} day(s). Renew in time.",
+  "sub.grace_info": "Your subscription has expired. {days} grace day(s) left."
 }

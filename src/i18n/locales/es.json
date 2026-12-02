@@ -10,5 +10,16 @@
   "auth.invalid_credentials": "Correo o contraseña incorrectos.",
   "auth.unauthorized": "Inicia sesión para continuar.",
   "auth.forbidden": "No tienes permiso para esta acción.",
-  "auth.too_many_attempts": "Demasiados intentos. Espera un momento."
+  "auth.too_many_attempts": "Demasiados intentos. Espera un momento.",
+  "sub.expired_title": "Suscripción vencida",
+  "sub.suspended_title": "Suscripción suspendida",
+  "sub.revoked_title": "Este enlace ya no es válido",
+  "sub.renew_at": "Renovar: {where}",
+  "sub.support_at": "Soporte: {where}",
+  "sub.renew_button": "Renovar VPN",
+  "sub.expired_info": "Tu suscripción venció. Renueva para seguir conectado.",
+  "sub.suspended_info": "Tu suscripción está suspendida. Escríbenos a soporte.",
+  "sub.revoked_info": "Tu enlace cambió (por ejemplo, al renovar). Pide el nuevo en el bot.",
+  "sub.expiring_info": "Tu suscripción vence en {days} día(s). Renueva a tiempo.",
+  "sub.grace_info": "Tu suscripción venció. Te quedan {days} día(s) de gracia."
 }
