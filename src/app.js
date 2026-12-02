@@ -10,6 +10,7 @@ const { webhooksRouter } = require("./routes/webhooks");
 const { botRouter } = require("./routes/bot");
 const { notificationsRouter } = require("./routes/notifications");
 const { paymentsRouter } = require("./routes/payments");
+const { settingsRouter } = require("./routes/settings");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -28,6 +29,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(notificationsRouter({ db, cfg, fetchImpl }));
     app.use(botRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(paymentsRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(settingsRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });

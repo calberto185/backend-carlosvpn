@@ -69,6 +69,16 @@ test("textos de Happ respetan los límites (200 y 25 caracteres)", () => {
   assert.ok(h["sub-info-text"].length <= 200); assert.ok(h["sub-info-button-text"].length <= 25);
 });
 
+test("nombre de la suscripción: SUB_TITLE o, si falta, BRAND_NAME | BRAND_NAME_RU", async () => {
+  assert.equal(load({}).subTitle, "Carlos VPN | КарлосВПН");
+  assert.equal(load({ BRAND_NAME: "Zeta", BRAND_NAME_RU: "Зета" }).subTitle, "Zeta | Зета");
+  assert.equal(load({ SUB_TITLE: "  Mi VPN  " }).subTitle, "Mi VPN");
+  const r = await run({ sub: { expires_at: exp(20) }, cfg: { ...CFG, subTitle: "Mi VPN 🚀" } });
+  assert.equal(Buffer.from(r.headers["profile-title"].replace("base64:", ""), "base64").toString(), "Mi VPN 🚀");
+  const v = await run({ sub: { status: "suspended" }, cfg: { ...CFG, subTitle: "Mi VPN 🚀" } });
+  assert.equal(Buffer.from(v.headers["profile-title"].replace("base64:", ""), "base64").toString(), "Mi VPN 🚀");
+});
+
 test("config: placeholders por defecto, proveedor apagado, respaldo solo con URL válida", () => {
   const c = load({});
   assert.equal(c.expiredResponse, "placeholders"); assert.equal(c.happProvider, false); assert.equal(c.fallbackSubBaseUrl, "");

@@ -1,6 +1,10 @@
 // Acceso a datos del agregador. `db` es un Db de MongoDB (o un doble con collection().findOne()).
+const settings = require("./admin/settings");
+
 function createRepo(db) {
   return {
+    // Ajustes del panel (nombre de la suscripción, enlaces de los botones). Con caché corta.
+    getSettings: () => settings.getGeneral(db),
     async getByToken(token) {
       const sub = await db.collection("subscriptions").findOne({ sub_token: token });
       if (!sub) return null;

@@ -3,6 +3,7 @@ const { mergeBodies } = require("./merge");
 const { resolveLocale, t } = require("../i18n");
 const { happRoutingHeader, isHapp } = require("./happRouting");
 const { noticeTexts, placeholderBody, infoBlock, providerHeaders } = require("./notice");
+const settings = require("../admin/settings");
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
@@ -23,7 +24,10 @@ function parseUserInfo(v) {
  */
 const { graceMs } = require("../lib/lifecycle");
 
-async function buildSubscription({ token, userAgent, headers, query, repo, providers, cfg, locale }) {
+async function buildSubscription({ token, userAgent, headers, query, repo, providers, cfg: envCfg, locale }) {
+  // Lo editado en el panel (Ajustes) manda sobre el .env. Si no se puede leer, se sirve igual con el .env.
+  const st = repo.getSettings ? await repo.getSettings().catch((e) => { console.error("[sub] ajustes:", e.message); return null; }) : null;
+  const cfg = settings.effective(envCfg, st);
   const found = await repo.getByToken(token);
   if (!found) return { status: 404, json: { error: "not_found" } };
   const { sub, panels } = found;
@@ -68,7 +72,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const total = hasQuota ? info.reduce((s, i) => s + i.total, 0) : 0; // 0 = sin cuota/ilimitado
   const expire = expiresMs ? Math.floor(expiresMs / 1000) : 0;
 
-  const title = `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const title = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
   const out = {
     "content-type": merged.contentType,
     "profile-title": `base64:${b64(title)}`,
@@ -81,7 +85,8 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   if (cfg.supportUrl) out["support-url"] = cfg.supportUrl;
   if (cfg.profileWebUrl) out["profile-web-page-url"] = cfg.profileWebUrl;
   // Anuncio en el idioma del usuario (Happ muestra hasta 200 caracteres).
-  const announce = t(lang, "sub.announce");
+  // Mensaje del panel (Ajustes) en el idioma del cliente; si no hay, el texto por defecto de ese idioma.
+  const announce = (cfg.announceByLang && cfg.announceByLang[lang]) || t(lang, "sub.announce");
   if (announce && announce !== "sub.announce") out["announce"] = `base64:${b64(announce.slice(0, 200))}`;
   // Aviso de vencimiento (Happ lo muestra solo en los últimos 3 días) con botón de renovar.
   out["sub-expire"] = "true";
@@ -89,7 +94,11 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   // Ruteo para Happ: lo ruso sale directo desde el cliente (las apps rusas no ven la IP del nodo).
   if (cfg.happRouting !== false && isHapp(userAgent)) out["routing"] = happRoutingHeader();
   // Funciones de proveedor de Happ (requieren Provider ID): config oculta, HWID obligatorio, avisos, respaldo.
-  if (cfg.happProvider && isHapp(userAgent)) Object.assign(out, providerHeaders({ cfg, lang, token, expiresMs }));
+  if (cfg.happProvider && isHapp(userAgent)) {
+    Object.assign(out, providerHeaders({ cfg, lang, token, expiresMs }));
+    if (cfg.happTheme) out["color-profile"] = cfg.happTheme; // tema de colores (Happ iOS), editable en Ajustes
+    Object.assign(out, cfg.happList || {}); // lista de servidores desplegada o fija, editable en Ajustes
+  }
   if (failed) out["x-sub-partial"] = `${failed}/${settled.length}`;
   return { status: 200, headers: out, body: merged.body };
 }
@@ -100,7 +109,7 @@ function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs })
   const { info, names, link } = noticeTexts(kind, lang, cfg);
   const fmt = detectFormat(userAgent, query);
   const { body, contentType } = placeholderBody(fmt, names);
-  const title = `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const title = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
   const out = {
     "content-type": contentType,
     "profile-title": `base64:${b64(title)}`,
@@ -121,6 +130,8 @@ function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs })
     out["providerid"] = cfg.happProviderId;
     Object.assign(out, infoBlock("red", info, lang, link));
     out["hide-settings"] = "true";
+    if (cfg.happTheme) out["color-profile"] = cfg.happTheme;
+    Object.assign(out, cfg.happList || {});
   }
   return { status: 200, headers: out, body };
 }
