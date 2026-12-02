@@ -1,0 +1,29 @@
+{
+  "Name": "Carlos VPN",
+  "GlobalProxy": "true",
+  "RemoteDNSType": "DoH",
+  "RemoteDNSDomain": "https://8.8.8.8/dns-query",
+  "RemoteDNSIP": "8.8.8.8",
+  "DomesticDNSType": "DoH",
+  "DomesticDNSDomain": "https://77.88.8.8/dns-query",
+  "DomesticDNSIP": "77.88.8.8",
+  "Geoipurl": "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/geoip.dat",
+  "Geositeurl": "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/geosite.dat",
+  "DnsHosts": {},
+  "RouteOrder": "block-proxy-direct",
+  "BlockSites": ["geosite:category-ads", "geosite:win-spy"],
+  "BlockIp": [],
+  "ProxySites": [
+    "geosite:category-geoblock-ru", "geosite:youtube", "geosite:telegram", "geosite:google-play",
+    "geosite:google-deepmind", "geosite:github", "geosite:twitch-ads"
+  ],
+  "ProxyIp": [],
+  "DirectSites": [
+    "geosite:private", "geosite:category-ru", "geosite:whitelist", "geosite:torrent", "geosite:microsoft",
+    "geosite:apple", "geosite:steam", "geosite:epicgames", "geosite:origin", "geosite:riot",
+    "geosite:escapefromtarkov", "geosite:faceit", "geosite:twitch", "geosite:pinterest"
+  ],
+  "DirectIp": ["geoip:private", "geoip:direct", "geoip:whitelist"],
+  "DomainStrategy": "IPIfNonMatch",
+  "FakeDNS": "false"
+}

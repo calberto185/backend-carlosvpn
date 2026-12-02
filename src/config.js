@@ -21,7 +21,18 @@ function load(env = process.env) {
     mongoDb: env.MONGO_DB || "carlosvpn",
     encryptionKey: env.ENCRYPTION_KEY || "",
     upstreamTimeoutMs: num(env.UPSTREAM_TIMEOUT_MS, 8000),
-    subUpdateIntervalHours: num(env.SUB_UPDATE_INTERVAL_HOURS, 6),
+    // Cada cuántas horas el cliente vuelve a pedir la suscripción: 1 = un nodo reemplazado llega en menos de una hora.
+    subUpdateIntervalHours: Math.max(1, Math.trunc(num(env.SUB_UPDATE_INTERVAL_HOURS, 1)) || 1),
+    happRouting: String(env.HAPP_ROUTING || "on").toLowerCase() !== "off", // cabecera "routing" para Happ (perfil en src/aggregator/happ-routing.json)
+    // Suscripción vencida/suspendida: "placeholders" (200 con servidores-mensaje y botón de renovar) o "403" (error JSON).
+    expiredResponse: String(env.EXPIRED_RESPONSE || "placeholders").toLowerCase() === "403" ? "403" : "placeholders",
+    // Provider ID de Happ (happ-proxy.com). Con él se envía la cabecera "providerid" y se activan las funciones de
+    // proveedor: bloque de información con botón, configuración oculta, HWID obligatorio, recordatorios y URL de respaldo.
+    happProviderId: /^[A-Za-z0-9_-]{4,64}$/.test(String(env.HAPP_PROVIDER_ID || "").trim()) ? String(env.HAPP_PROVIDER_ID).trim() : "",
+    // Segundo dominio que sirve el mismo agregador; Happ lo usa si el principal falla (requiere HAPP_PROVIDER_ID).
+    // Dominios extra del agregador (FALLBACK_SUB_DOMAIN, los mismos que sirve Caddy, separados por espacio).
+    // Happ acepta una sola URL de respaldo: se usa el primero; los demás quedan de reserva.
+    fallbackSubDomains: String(env.FALLBACK_SUB_DOMAIN || "").split(/[\s,]+/).map((d) => d.trim().toLowerCase()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)),
     rateLimitPerMin: num(env.RATE_LIMIT_PER_MIN, 30),
     defaultLocale: env.DEFAULT_LOCALE || "es",
     sessionTtlHours: num(env.SESSION_TTL_HOURS, 12),
@@ -41,6 +52,9 @@ function load(env = process.env) {
     adminTelegramIds: [...new Set(String(env.ADMIN_TELEGRAM_ID || "").split(/[\s,;]+/).filter((x) => /^[1-9]\d{4,15}$/.test(x)))],
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
+  cfg.happProvider = Boolean(cfg.happProviderId);
+  // URL completa (FALLBACK_SUB_BASE_URL) o, si falta, el primer dominio extra.
+  cfg.fallbackSubBaseUrl = (httpUrl(env.FALLBACK_SUB_BASE_URL) || (cfg.fallbackSubDomains[0] ? `https://${cfg.fallbackSubDomains[0]}` : "")).replace(/\/+$/, "");
   return cfg;
 }
 

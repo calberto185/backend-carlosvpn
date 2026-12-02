@@ -10,5 +10,16 @@
   "auth.invalid_credentials": "邮箱或密码不正确。",
   "auth.unauthorized": "请先登录后再继续。",
   "auth.forbidden": "您没有执行此操作的权限。",
-  "auth.too_many_attempts": "尝试次数过多，请稍候。"
+  "auth.too_many_attempts": "尝试次数过多，请稍候。",
+  "sub.expired_title": "订阅已过期",
+  "sub.suspended_title": "订阅已暂停",
+  "sub.revoked_title": "此链接已失效",
+  "sub.renew_at": "续订：{where}",
+  "sub.support_at": "客服：{where}",
+  "sub.renew_button": "续订 VPN",
+  "sub.expired_info": "您的订阅已过期。续订即可继续使用。",
+  "sub.suspended_info": "您的订阅已暂停。请联系客服。",
+  "sub.revoked_info": "您的链接已更改（例如续订后）。请在机器人中获取新链接。",
+  "sub.expiring_info": "您的订阅将在 {days} 天后到期。请及时续订。",
+  "sub.grace_info": "您的订阅已过期，剩余 {days} 天宽限期。"
 }

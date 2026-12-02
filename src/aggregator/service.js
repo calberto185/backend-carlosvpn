@@ -1,6 +1,8 @@
 const { detectFormat, FORMAT_UA, sniffBody } = require("./detect");
 const { mergeBodies } = require("./merge");
 const { resolveLocale, t } = require("../i18n");
+const { happRoutingHeader, isHapp } = require("./happRouting");
+const { noticeTexts, placeholderBody, infoBlock, providerHeaders } = require("./notice");
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
@@ -28,8 +30,11 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const lang = resolveLocale({ userLang: sub.language, queryLang: locale, defaultLocale: cfg.defaultLocale });
 
   const expiresMs = sub.expires_at ? new Date(sub.expires_at).getTime() : 0;
-  if (sub.status !== "active" || (expiresMs && expiresMs + graceMs(cfg) < Date.now())) {
-    return { status: 403, json: { error: "inactive", message: t(lang, "sub.inactive") } };
+  const pastGrace = Boolean(expiresMs && expiresMs + graceMs(cfg) < Date.now());
+  if (sub.status !== "active" || pastGrace) {
+    if (cfg.expiredResponse === "403") return { status: 403, json: { error: "inactive", message: t(lang, "sub.inactive") } };
+    const kind = sub.status === "revoked" ? "revoked" : (pastGrace || sub.suspended_reason === "expired") ? "expired" : "suspended";
+    return inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs });
   }
 
   const wanted = detectFormat(userAgent, query);
@@ -81,8 +86,43 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   // Aviso de vencimiento (Happ lo muestra solo en los últimos 3 días) con botón de renovar.
   out["sub-expire"] = "true";
   if (cfg.supportUrl) out["sub-expire-button-link"] = cfg.supportUrl;
+  // Ruteo para Happ: lo ruso sale directo desde el cliente (las apps rusas no ven la IP del nodo).
+  if (cfg.happRouting !== false && isHapp(userAgent)) out["routing"] = happRoutingHeader();
+  // Funciones de proveedor de Happ (requieren Provider ID): config oculta, HWID obligatorio, avisos, respaldo.
+  if (cfg.happProvider && isHapp(userAgent)) Object.assign(out, providerHeaders({ cfg, lang, token, expiresMs }));
   if (failed) out["x-sub-partial"] = `${failed}/${settled.length}`;
   return { status: 200, headers: out, body: merged.body };
+}
+
+// Suscripción que no debe dar servicio: 200 con servidores-mensaje en el formato del cliente,
+// anuncio en su idioma y botón de renovar. Así la app reemplaza los servidores viejos por el aviso.
+function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs }) {
+  const { info, names, link } = noticeTexts(kind, lang, cfg);
+  const fmt = detectFormat(userAgent, query);
+  const { body, contentType } = placeholderBody(fmt, names);
+  const title = `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const out = {
+    "content-type": contentType,
+    "profile-title": `base64:${b64(title)}`,
+    "profile-update-interval": String(cfg.subUpdateIntervalHours),
+    "subscription-userinfo": `upload=0; download=0; total=0; expire=${expiresMs ? Math.floor(expiresMs / 1000) : 0}`,
+    "announce": `base64:${b64(info.slice(0, 200))}`,
+    "cache-control": "no-store",
+    "x-sub-format": fmt,
+    "x-sub-status": kind,
+    "x-sub-nodes": "0",
+  };
+  if (cfg.supportUrl) out["support-url"] = cfg.supportUrl;
+  if (kind === "expired") {
+    out["sub-expire"] = "true";
+    if (link) out["sub-expire-button-link"] = link;
+  }
+  if (cfg.happProvider && isHapp(userAgent)) {
+    out["providerid"] = cfg.happProviderId;
+    Object.assign(out, infoBlock("red", info, lang, link));
+    out["hide-settings"] = "true";
+  }
+  return { status: 200, headers: out, body };
 }
 
 module.exports = { buildSubscription, parseUserInfo };

@@ -49,12 +49,12 @@ test("fases: vigente, en gracia, vencida tras la gracia, suspendida, revocada", 
   assert.equal(phase({}, at(-1)), "expired", "sin gracia configurada, vence al instante");
 });
 
-test("agregador: durante la gracia el enlace sirve; pasada la gracia da 403", async () => {
+test("agregador: durante la gracia el enlace sirve; pasada la gracia muestra el aviso de vencida", async () => {
   const providers = { get: () => ({ fetchSubscription: async () => ({ status: 200, body: "vless://x#a", headers: {} }) }) };
   const run = (days) => buildSubscription({ token: "t", userAgent: "v2rayN", headers: {}, query: {}, providers, cfg: CFG, locale: "es",
     repo: { getByToken: async () => ({ sub: { status: "active", expires_at: new Date(Date.now() + days * D).toISOString(), accounts: [{ panel_id: "p", status: "active", short_uuid: "x" }] }, panels: { p: { provider: "remnawave" } } }) } });
-  assert.notEqual((await run(-2)).status, 403, "en gracia");
-  assert.equal((await run(-4)).status, 403, "fuera de gracia");
+  const g = await run(-2); assert.equal(g.status, 200); assert.equal(g.headers["x-sub-status"], undefined, "en gracia sirve servidores");
+  const f = await run(-4); assert.equal(f.status, 200); assert.equal(f.headers["x-sub-status"], "expired", "fuera de gracia");
 });
 
 test("suspendExpired: solo suspende lo que pasó la gracia, lo marca 'expired', apaga el panel y es idempotente", async (t) => {
