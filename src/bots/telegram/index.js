@@ -1,6 +1,6 @@
 // Arranque del bot de Telegram (proceso aparte): long polling + envío de la cola de avisos.
 //   TELEGRAM_BOT_TOKEN  token de @BotFather          BACKEND_URL  (http://backend:3000)      BOT_API_KEY  clave de servicio
-//   TELEGRAM_ADMIN_CHAT_ID (opcional) chat donde se copian las capturas de pago     SUPPORT_URL (opcional)
+//   ADMIN_TELEGRAM_ID (ids separados por coma) quienes atienden pagos     SUPPORT_URL (opcional)
 const { createTg } = require("./tg");
 const { createApi } = require("./backend");
 const { createBot } = require("./bot");
@@ -9,7 +9,7 @@ const { norm } = require("./strings");
 async function main() {
   const env = process.env;
   for (const k of ["TELEGRAM_BOT_TOKEN", "BOT_API_KEY"]) if (!env[k]) { console.error(`[bot] falta ${k}`); process.exit(1); }
-  const cfg = { brandName: env.BRAND_NAME || "Carlos VPN", brandNameRu: env.BRAND_NAME_RU || "КарлосВПН", supportUrl: /^https?:\/\/\S+$/.test(env.SUPPORT_URL || "") ? env.SUPPORT_URL : "", defaultLang: norm(env.DEFAULT_LOCALE) || "es", adminChatId: env.TELEGRAM_ADMIN_CHAT_ID || "" };
+  const cfg = { brandName: env.BRAND_NAME || "Carlos VPN", brandNameRu: env.BRAND_NAME_RU || "КарлосВПН", supportUrl: /^https?:\/\/\S+$/.test(env.SUPPORT_URL || "") ? env.SUPPORT_URL : "", defaultLang: norm(env.DEFAULT_LOCALE) || "es", adminIds: String(env.ADMIN_TELEGRAM_ID || "").split(/[\s,;]+/).filter((x) => /^[1-9]\d{4,15}$/.test(x)) };
   const tg = createTg({ token: env.TELEGRAM_BOT_TOKEN });
   const api = createApi({ baseUrl: env.BACKEND_URL || "http://backend:3000", serviceKey: env.BOT_API_KEY });
   const bot = createBot({ tg, api, cfg });

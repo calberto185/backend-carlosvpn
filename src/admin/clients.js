@@ -28,9 +28,19 @@ function clean(p, { partial = false } = {}) {
     if (w && !E164.test(w)) throw err("whatsapp debe estar en formato internacional, ej. +51987654321");
     out.whatsapp = w;
   }
+  if (has("phone")) {
+    const raw = String(p.phone || "").trim(), ph = raw.replace(/[\s().-]/g, "");
+    if (ph && !/^\+?\d{6,16}$/.test(ph)) throw err("phone inválido");
+    out.phone = ph;
+  }
   if (has("telegram_id")) {
     if (p.telegram_id === null || p.telegram_id === "") out.telegram_id = null;
     else { const t = Number(p.telegram_id); if (!Number.isInteger(t) || t <= 0) throw err("telegram_id debe ser un entero positivo"); out.telegram_id = t; }
+  }
+  if (has("telegram_username")) {
+    const u = String(p.telegram_username || "").trim().replace(/^@/, "");
+    if (u && !/^[A-Za-z0-9_]{3,32}$/.test(u)) throw err("telegram_username inválido");
+    out.telegram_username = u;
   }
   if (has("country")) {
     const c = String(p.country || "").toUpperCase();
@@ -57,7 +67,7 @@ async function createClient(db, input, actor) {
   const v = clean(input);
   await assertUnique(db, v);
   const now = new Date();
-  const doc = { id: crypto.randomUUID(), email: "", whatsapp: "", telegram_id: null, country: "", lang: "", tags: [], pipeline_stage: "lead", source: "", state: "pendiente", ...v, notes: [], createdBy: actor || null, createdAt: now, updatedAt: now };
+  const doc = { id: crypto.randomUUID(), email: "", whatsapp: "", telegram_id: null, telegram_username: "", country: "", lang: "", tags: [], pipeline_stage: "lead", source: "", state: "pendiente", ...v, notes: [], createdBy: actor || null, createdAt: now, updatedAt: now };
   await db.collection("clients").insertOne(doc);
   return doc;
 }

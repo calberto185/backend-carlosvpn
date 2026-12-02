@@ -37,6 +37,8 @@ function load(env = process.env) {
     lifecycleEnabled: String(env.LIFECYCLE || "on").toLowerCase() !== "off",
     renewUrl: httpUrl(env.RENEW_URL), // enlace que aparece en los avisos para renovar (si falta, se usa SUPPORT_URL o un texto genérico)
     smtp: { host: String(env.SMTP_HOST || "").trim(), port: num(env.SMTP_PORT, 587), secure: String(env.SMTP_SECURE || "") === "1", user: String(env.SMTP_USER || "").trim(), pass: String(env.SMTP_PASS || ""), from: String(env.SMTP_FROM || "").trim() },
+    // Quién atiende los pagos por Telegram (ids numéricos separados por coma). Reciben el aviso con la captura y los botones.
+    adminTelegramIds: [...new Set(String(env.ADMIN_TELEGRAM_ID || "").split(/[\s,;]+/).filter((x) => /^[1-9]\d{4,15}$/.test(x)))],
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
   };
   return cfg;

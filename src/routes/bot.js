@@ -13,6 +13,7 @@ const { normalize } = require("../i18n");
 const { audit } = require("../lib/audit");
 const notify = require("../notify/service");
 const { phase } = require("../lib/lifecycle");
+const QRCode = require("qrcode");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -96,7 +97,50 @@ function botRouter({ db, cfg, fetchImpl }) {
     const subs = (await clients.clientSubscriptions(db, found.client.id)).filter((s) => s.status !== "revoked")
       .sort((a, b) => new Date(b.expires_at) - new Date(a.expires_at))
       .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, phase: phase(cfg, s), plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
-    res.json({ client: { id: found.client.id, name: found.client.name, country: found.client.country || "", lang: found.client.lang || "" }, subscriptions: subs });
+    const c = found.client;
+    res.json({ client: { id: c.id, name: c.name, country: c.country || "", lang: c.lang || "", email: c.email || "", phone: c.phone || "", registered: !!c.registered_at, tc: !!c.tc_accepted_at, state: c.state }, subscriptions: subs });
+  }));
+
+  // Todos los países (para el registro: el país del cliente NO depende de su número de teléfono). Los que se venden salen marcados.
+  r.get("/api/bot/countries/all", wrap(async (_req, res) => {
+    const list = await countries.listCountries(db, {});
+    res.json({ countries: list.map((c) => ({ code: c.code, name: c.name, native: c.native || "", sellable: !!c.active && c.visible !== false })) });
+  }));
+
+  // Registro del cliente desde el bot: guarda sus datos en el CRM (crea o completa la ficha por su Telegram ID).
+  r.post("/api/bot/register", wrap(async (req, res) => {
+    const b = req.body || {};
+    const tid = Number(b.telegram_id);
+    if (!Number.isInteger(tid) || tid <= 0) return res.status(400).json({ error: "validation", message: "telegram_id requerido" });
+    const country = String(b.country || "").toUpperCase();
+    if (!countries.CODE_RE.test(country) || !(await countries.getCountry(db, country))) return res.status(400).json({ error: "validation", message: "country inválido" });
+    const data = { name: b.name, country, email: b.email || "", phone: b.phone || "", lang: b.lang || "", telegram_id: tid, telegram_username: b.telegram_username || "" };
+    const cur = await db.collection("clients").findOne({ telegram_id: tid });
+    let c;
+    try { c = cur ? await clients.updateClient(db, cur.id, data) : await clients.createClient(db, { ...data, source: "telegram", state: "activo" }, "bot"); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message }); throw e; }
+    const now = new Date();
+    await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: c.registered_at || now, tc_accepted_at: b.tc === true ? now : (c.tc_accepted_at || null), updatedAt: now } });
+    await audit(db, req, "client_register", c.id, { source: "telegram" });
+    res.status(cur ? 200 : 201).json({ client: { id: c.id, name: c.name, country } });
+  }));
+
+  // Últimos pagos del cliente (para «Mis pagos»).
+  r.get("/api/bot/payments", wrap(async (req, res) => {
+    const found = await payments.findClient(db, { client: { telegram_id: req.query.telegram_id, whatsapp: req.query.whatsapp, email: req.query.email } });
+    if (!found.client) return res.json({ payments: [] });
+    const rows = await payments.listPayments(db, { client_id: found.client.id, limit: 10 });
+    res.json({ payments: rows.map((p) => ({ id: p.id, state: p.state_effective, plan_id: p.plan_id, amount: p.amount, currency: p.currency, createdAt: p.createdAt, reject_reason: p.reject_reason || "" })) });
+  }));
+
+  // QR del enlace de una suscripción (PNG), solo para su dueño.
+  r.get("/api/bot/subscriptions/:id/qr", wrap(async (req, res) => {
+    const q = req.query;
+    const found = await payments.findClient(db, { client: { telegram_id: q.telegram_id, whatsapp: q.whatsapp, email: q.email } });
+    const s = await ops.getSubscriptionById(db, req.params.id);
+    if (!found.client || !s || s.client_id !== found.client.id || s.status === "revoked") return res.status(404).json({ error: "not_found" });
+    const png = await QRCode.toBuffer(`${cfg.publicBaseUrl}/s/${s.sub_token}`, { width: 512, margin: 2 });
+    res.type("png").send(png);
   }));
 
   // Catálogo para un país: planes con su precio local y los métodos que se pueden usar ahí.
@@ -137,9 +181,46 @@ function botRouter({ db, cfg, fetchImpl }) {
 
   r.post("/api/bot/orders/:id/report", wrap(async (req, res) => {
     const b = req.body || {};
-    const p = await payments.reportPayment(db, req.params.id, { reference: b.reference, evidence_url: b.evidence_url }, { clientId: b.client_id });
+    const p = await payments.reportPayment(db, req.params.id, { reference: b.reference, evidence_url: b.evidence_url, evidence_msg: b.evidence_msg }, { clientId: b.client_id, cfg });
     await audit(db, req, "payment_report", p.id, { source: "bot" });
     res.json({ order: await orderView(p, langOf(req)) });
+  }));
+
+  // --- Atención de pagos desde Telegram (solo los ids de ADMIN_TELEGRAM_ID; el bot ya lo verifica y aquí se vuelve a verificar) ---
+  const staff = (req, res) => {
+    const by = String((req.method === "GET" ? req.query.by : (req.body || {}).by) || "");
+    if (!by || !(cfg.adminTelegramIds || []).includes(by)) { res.status(403).json({ error: "forbidden", message: "Ese Telegram no atiende pagos" }); return null; }
+    return `telegram:${by}`;
+  };
+  const card = async (p) => {
+    const c = p.client_id ? await db.collection("clients").findOne({ id: p.client_id }) : null;
+    return { id: p.id, state: p.state_effective || payments.effectiveState(p), plan_id: p.plan_id, amount: p.amount, currency: p.currency, method: p.method_id, reference: p.reference || "", renew_mode: p.renew_mode || "new", updatedAt: p.updatedAt,
+      client: c ? { name: c.name, telegram_id: c.telegram_id, telegram_username: c.telegram_username || "", country: c.country || "" } : null };
+  };
+  r.get("/api/bot/admin/payments", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const rows = (await payments.listPayments(db, { state: "verifying", limit: 50 })).reverse();
+    res.json({ payments: await Promise.all(rows.map(card)) });
+  }));
+  r.get("/api/bot/admin/stats", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const cl = await db.collection("clients").find({}).toArray();
+    const subs = (await db.collection("subscriptions").find({}).toArray()).filter((s) => s.status !== "revoked");
+    const ph = {}; for (const s of subs) { const k = phase(cfg, s); ph[k] = (ph[k] || 0) + 1; }
+    const pend = await payments.listPayments(db, { state: "verifying", limit: 500 });
+    res.json({ clients: cl.length, registered: cl.filter((c) => c.registered_at).length, subscriptions: subs.length, phases: ph, pending_payments: pend.length });
+  }));
+  r.post("/api/bot/admin/payments/:id/confirm", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const out = await payments.confirmPayment(db, cfg, req.params.id, { by, via: "telegram", fetchImpl });
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "payment_confirm", req.params.id, { via: "telegram", fulfillment: out.fulfillment.ok, first: out.first });
+    res.json({ payment: await card(out.payment), fulfillment: out.fulfillment, first: out.first });
+  }));
+  r.post("/api/bot/admin/payments/:id/reject", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const p = await payments.rejectPayment(db, req.params.id, { by, reason: (req.body || {}).reason, cfg });
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "payment_reject", p.id, { via: "telegram", reason: p.reject_reason });
+    res.json({ payment: await card(p) });
   }));
 
   return r;

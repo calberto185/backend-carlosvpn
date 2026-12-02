@@ -71,6 +71,9 @@ const S = {
     helpText: "সাহায্যের জন্য আমাদের লিখুন{support}। পেমেন্ট করে থাকলে «আমার সাবস্ক্রিপশন» বা «অবস্থা দেখুন» চাপুন।", chooseLang: "আপনার ভাষা বেছে নিন:", error: "কিছু ভুল হয়েছে। একটু পরে আবার চেষ্টা করুন।", unknown: "বুঝতে পারিনি। মেনু ব্যবহার করুন।", noPlans: "এই দেশের জন্য এখন কোনো প্ল্যান নেই।", badCountry: "এই দেশ উপলব্ধ নয়। তালিকা থেকে বেছে নিন।",
   },
 };
+const X = require("./strings2");
+for (const l of Object.keys(S)) S[l] = { ...S[l], ...(X[l] || {}) };
+for (const l of Object.keys(S)) for (const k of Object.keys(S.en)) if (S[l][k] === undefined) S[l][k] = S.en[k]; // lo aún sin traducir sale en inglés
 const LANGS = Object.keys(S);
 const norm = (c) => { const b = String(c || "").toLowerCase().split(/[-_]/)[0]; return S[b] ? b : null; };
 function t(lang, key, vars = {}) {

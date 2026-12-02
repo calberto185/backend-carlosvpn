@@ -9,8 +9,18 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     if (!res.ok) throw new ApiError(res.status, j);
     return j;
   }
+  async function bin(path) {
+    const res = await fetchImpl(base + path, { headers: { "x-service-key": serviceKey }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new ApiError(res.status, null);
+    return Buffer.from(await res.arrayBuffer());
+  }
   const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "")).toString();
   return {
+    countriesAll: () => req("GET", "/api/bot/countries/all"),
+    register: (b) => req("POST", "/api/bot/register", b),
+    payments: (telegram_id) => req("GET", `/api/bot/payments?${qs({ telegram_id })}`),
+    qr: (id, telegram_id) => bin(`/api/bot/subscriptions/${encodeURIComponent(id)}/qr?${qs({ telegram_id })}`),
+    adminStats: (by) => req("GET", `/api/bot/admin/stats?${qs({ by })}`),
     countries: () => req("GET", "/api/bot/countries"),
     catalog: (country, lang) => req("GET", `/api/bot/catalog?${qs({ country, lang })}`),
     subscriptions: (telegram_id, lang) => req("GET", `/api/bot/subscriptions?${qs({ telegram_id, lang })}`),
@@ -18,6 +28,9 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     createOrder: (b) => req("POST", "/api/bot/orders", b),
     order: (id, lang) => req("GET", `/api/bot/orders/${encodeURIComponent(id)}?${qs({ lang })}`),
     report: (id, b) => req("POST", `/api/bot/orders/${encodeURIComponent(id)}/report`, b),
+    adminPayments: (by) => req("GET", `/api/bot/admin/payments?${qs({ by })}`),
+    adminConfirm: (id, by) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/confirm`, { by }),
+    adminReject: (id, by, reason) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/reject`, { by, reason }),
     claim: (channel, limit = 20) => req("POST", "/api/bot/outbox/claim", { channel, limit }),
     ack: (id, b) => req("POST", `/api/bot/outbox/${encodeURIComponent(id)}/ack`, b),
   };
