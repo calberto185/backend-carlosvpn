@@ -230,7 +230,7 @@ test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admi
   await s.say("📲 Config y QR"); assert.ok(s.last().photo, "una sola suscripción: manda enlace + QR directo"); assert.match(s.last().text, /\/s\//);
   await s.say("⚙️ Gestionar"); assert.deepEqual(s.buttons(), ["m:buy", "m:cfg", "m:help"]);
   await s.say("🛠 Admin"); assert.match(s.last().text, /No tienes acceso/, "un cliente no ve el panel de admin");
-  await s.adminSay("/admin"); assert.match(s.last().text, /Panel de administración/); assert.deepEqual(s.buttons(), ["ap:list", "ap:stats"]);
+  await s.adminSay("/admin"); assert.match(s.last().text, /Panel de administración/); assert.ok(s.buttons().includes("ap:list") && s.buttons().includes("ap:stats") && s.buttons().includes("ap:cl:active:0"));
   await s.adminTap("ap:stats"); assert.match(s.last().text, /Clientes: 1/); assert.match(s.last().text, /Activas: 1/);
 });
 
@@ -244,4 +244,56 @@ test("registro por la API: país obligatorio y válido, no duplica clientes, el 
   assert.equal((await post({ telegram_id: 5, name: "Ana B", country: "PE" })).ok, true);
   const all = await s.db.collection("clients").find({ telegram_id: 5 }).toArray();
   assert.equal(all.length, 1); assert.equal(all[0].name, "Ana B"); assert.equal(all[0].country, "PE");
+});
+
+test("soporte: guía por sistema, mensaje al admin con botón Responder, respuesta al cliente, límite por hora y orden duplicada reutilizada", async (t) => {
+  const s = await boot(t, { supportUrl: "https://t.me/soporte" }, { admins: ["900001"] });
+  await s.say("🆘 Soporte"); assert.deepEqual(s.buttons(), ["sp:guide", "sp:msg", "https://t.me/soporte"]);
+  await s.tap("sp:guide"); assert.deepEqual(s.buttons(), ["gd:android", "gd:ios", "gd:windows", "gd:macos"]);
+  await s.tap("gd:ios"); assert.match(s.last().text, /Streisand/);
+  await s.tap("sp:msg"); await s.say("Mi VPN no conecta en Wi-Fi");
+  assert.match(s.last().text, /Mensaje enviado/);
+  assert.equal(await s.bot.pump(), 1);
+  const adminMsg = s.out.find((o) => o.chat === "900001" && /Mi VPN no conecta/.test(o.text)); assert.ok(adminMsg, "el admin recibe el mensaje");
+  assert.match(adminMsg.text, /Juan/); const reply = adminMsg.rows[0][0].callback_data; assert.match(reply, /^ap:m:/);
+  await s.adminTap("not-a-reply"); // botón desconocido: no rompe
+  await s.adminTap(reply); await s.adminSay("Prueba con otro servidor, por favor");
+  assert.match(s.last().text, /Respuesta enviada/);
+  await s.bot.pump(); const toClient = s.out.filter((o) => o.chat === "111").pop(); assert.match(toClient.text, /otro servidor/);
+  // un no-admin no puede responder por la API
+  const msgId = reply.slice(5);
+  assert.equal((await s.call(`/api/bot/admin/messages/${msgId}/reply`, { method: "POST", body: { by: "555", text: "x" } }).catch(() => ({ status: 0 }))).status, 401, "sin clave de servicio no entra");
+  for (let i = 0; i < 4; i++) { await s.tap("sp:msg"); await s.say("otro " + i); }
+  await s.tap("sp:msg"); await s.say("demasiados"); assert.match(s.last().text, /muchos mensajes/);
+  // orden duplicada: la misma compra reciente devuelve la misma orden
+  await s.say("🌐 Ver planes"); await s.tap("p:mensual"); await s.tap("y:yape");
+  await s.say("🌐 Ver planes"); await s.tap("p:mensual"); await s.tap("y:yape");
+  assert.equal((await s.db.collection("payments").find({}).toArray()).length, 1, "no crea una segunda orden idéntica");
+});
+
+test("admin en el bot: clientes por estado con paginación y búsqueda, ficha, suspender/reactivar/extender y escribirle al cliente", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  await s.say("🌐 Ver planes"); await s.tap("p:mensual"); await s.tap("y:yape");
+  const id = (await s.db.collection("payments").find({}).toArray())[0].id;
+  await s.tap(`paid:${id}`); await s.say("OP-1");
+  await s.call(`/api/payments/${id}/confirm`, { method: "POST", token: await s.adm() });
+  await s.adminTap("ap:cl:active:0"); assert.match(s.last().text, /activos: 1/); assert.match(s.last().rows[0][0].text, /Juan.*juanvpn.*activo/);
+  await s.adminTap("ap:cl:suspended:0"); assert.match(s.last().text, /No hay clientes suspendidos/);
+  await s.adminTap("ap:cs"); await s.adminSay("juan@test"); assert.match(s.last().text, /con «juan@test»: 1/);
+  const cid = (await s.db.collection("clients").findOne({ telegram_id: 111 })).id, sub = (await s.db.collection("subscriptions").find({}).toArray())[0];
+  await s.adminTap(`ap:cv:${cid}`); assert.match(s.last().text, /Juan/); assert.ok(s.buttons().includes(`ap:ss:${sub.id}`) && s.buttons().includes(`ap:ex:${sub.id}:30`));
+  await s.adminTap(`ap:ss:${sub.id}`); assert.match(s.last().text, /Suspendida/);
+  assert.equal((await s.db.collection("subscriptions").findOne({ id: sub.id })).status, "suspended"); assert.equal((await s.db.collection("subscriptions").findOne({ id: sub.id })).suspended_reason, "manual");
+  await s.adminTap("ap:cl:suspended:0"); assert.match(s.last().text, /suspendidos: 1/);
+  await s.adminTap(`ap:sr:${sub.id}`); assert.match(s.last().text, /Reactivada/); assert.equal((await s.db.collection("subscriptions").findOne({ id: sub.id })).status, "active");
+  const before = new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime();
+  await s.adminTap(`ap:ex:${sub.id}:30`); assert.match(s.last().text, /\+30 días/);
+  assert.equal(Math.round((new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime() - before) / 864e5), 30);
+  await s.adminTap(`ap:cm:${cid}`); await s.adminSay("Hola Juan, tu pago está al día"); assert.match(s.last().text, /Mensaje enviado/);
+  await s.bot.pump(); assert.match(s.out.filter((o) => o.chat === "111").pop().text, /pago está al día/);
+  // un Telegram que no es admin no puede usar estas rutas ni los botones
+  await s.adminTap(`ap:ss:${sub.id}`, { id: 555 }); assert.equal((await s.db.collection("subscriptions").findOne({ id: sub.id })).status, "active");
+  await assert.rejects(s.api.adminSub("555", sub.id, "suspend"), (e) => e.status === 403);
+  await assert.rejects(s.api.adminClients("555", "all", 0), (e) => e.status === 403);
+  await assert.rejects(s.api.adminSub("900001", sub.id, "extend", 5), (e) => e.status === 400, "solo 7/30/90/365 días");
 });
