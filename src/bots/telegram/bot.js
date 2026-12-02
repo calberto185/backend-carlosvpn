@@ -95,10 +95,16 @@ function createBot({ tg, api, cfg }) {
   async function regCountry(chat, s, from) {
     s.step = "reg_country";
     const list = await allCountries();
+    let sell = []; try { sell = (await api.countries()).countries; } catch { /* sin lista de ventas: se ofrece la lista completa */ }
     const guess = DETECT[String(from.language_code || "").toLowerCase().split(/[-_]/)[0]];
-    const hit = guess && list.find((c) => c.code === guess);
+    const hit = guess && sell.find((c) => c.code === guess) && list.find((c) => c.code === guess);
     if (hit) return send(chat, t(s.lang, "askCountryIs", { flag: flag(hit.code), country: hit.name }), [[btn(t(s.lang, "yes"), `rg:cy:${hit.code}`), btn(t(s.lang, "other"), "rg:cl:0")]]);
-    return regCountryList(chat, s, 0);
+    if (!sell.length) return regCountryList(chat, s, 0);
+    // Su idioma no dice dónde vendemos: se muestran primero los países donde sí atendemos.
+    const rows = []; const top = sell.slice(0, 10);
+    for (let i = 0; i < top.length; i += 2) rows.push(top.slice(i, i + 2).map((c) => btn(`${flag(c.code)} ${c.name}`, `rg:cy:${c.code}`)));
+    rows.push([btn(t(s.lang, "moreCountries"), "rg:cl:0")]);
+    return send(chat, t(s.lang, "pickSelling"), rows);
   }
   async function regCountryList(chat, s, page) {
     const list = await allCountries(), total = Math.max(1, Math.ceil(list.length / PER_PAGE));
@@ -237,13 +243,21 @@ function createBot({ tg, api, cfg }) {
     return send(chat, t(s.lang, "chooseCountry"), rows);
   }
 
+  const noMethodsScreen = (chat, s, country) => send(chat, t(s.lang, "noMethods", { country: `${flag(country.code)} ${country.name}` }), [[btn(t(s.lang, "chooseOtherCountry"), "m:buy2")], [btn(t(s.lang, "contactSupport"), "m:help")], backRow(s.lang)]);
   async function showPlans(chat, s, from) {
-    const cat = await api.catalog(s.country, s.lang);
-    if (!cat.plans.length) { s.step = null; return send(chat, t(s.lang, "noPlans"), [[btn(t(s.lang, "back"), "m:menu")]]); }
+    let cat;
+    try { cat = await api.catalog(s.country, s.lang); }
+    catch (e) {
+      if (e.status !== 404) throw e; // país donde aún no vendemos
+      const c = (await allCountries()).find((x) => x.code === s.country) || { code: s.country, name: s.country };
+      s.step = null; return noMethodsScreen(chat, s, c);
+    }
+    if (!cat.plans.length) { s.step = null; return send(chat, t(s.lang, "noPlans"), [[btn(t(s.lang, "chooseOtherCountry"), "m:buy2")], backRow(s.lang)]); }
+    if (!cat.methods.length) { s.step = null; return noMethodsScreen(chat, s, cat.country); } // sin métodos de pago no tiene sentido elegir plan
     s.cat = cat; s.step = "plan";
     const rows = cat.plans.map((p) => [btn(`${p.name} — ${money(p.price)}`, `p:${p.id}`)]);
-    rows.push([btn(`🌍 ${cat.country.name}`, "m:buy2")], backRow(s.lang));
-    return send(chat, t(s.lang, "choosePlan"), rows);
+    rows.push([btn(t(s.lang, "changeCountry", { country: `${flag(cat.country.code)} ${cat.country.name}` }), "m:buy2")], backRow(s.lang));
+    return send(chat, t(s.lang, "stepPlan", { country: `${flag(cat.country.code)} ${cat.country.name}` }), rows);
   }
 
   async function createOrder(chat, s, from) {
@@ -251,10 +265,11 @@ function createBot({ tg, api, cfg }) {
     if (s.mode && s.mode !== "new") { body.renew_mode = s.mode; body.subscription_id = s.subId; } else if (s.mode === "new") body.renew_mode = "new";
     const { order } = await api.createOrder(body);
     s.orderId = order.id; s.step = null;
-    const L = s.lang, lines = [t(L, "orderTitle"), `${t(L, "amount")}: ${money({ amount: order.amount, currency: order.currency })}`, `${t(L, "method")}: ${order.method.name}`];
-    for (const [k, v] of Object.entries(order.method.details || {})) if (v) lines.push(`${k}: ${v}`);
+    const L = s.lang, lines = [t(L, "stepPay"), "", t(L, "payStep1", { amount: money({ amount: order.amount, currency: order.currency }), method: order.method.name })];
+    for (const [k, v] of Object.entries(order.method.details || {})) if (v) lines.push(`   ${k}: ${v}`);
     if (order.method.instructions) lines.push("", order.method.instructions);
-    if (order.expires_at) lines.push("", `${t(L, "orderExpires")}: ${day(order.expires_at)}`);
+    lines.push("", order.automatic && order.payment_url ? "" : t(L, "payStep2"));
+    if (order.expires_at) lines.push(`${t(L, "orderExpires")}: ${day(order.expires_at)}`);
     const rows = [];
     if (order.automatic && order.payment_url) rows.push([{ text: t(L, "payNow"), url: order.payment_url }]); else rows.push([btn(t(L, "paid"), `paid:${order.id}`)]);
     rows.push([btn(t(L, "status"), `st:${order.id}`)], backRow(L));
@@ -342,7 +357,7 @@ function createBot({ tg, api, cfg }) {
       case "p": {
         const plan = s.cat && s.cat.plans.find((x) => x.id === v); if (!plan) return menu(chat, s, from);
         s.plan = v; s.step = "method";
-        return send(chat, t(L, "chooseMethod"), [...s.cat.methods.map((m) => [btn(m.name, `y:${m.id}`)]), backRow(L)]);
+        return send(chat, t(L, "stepMethod", { plan: plan.name, price: money(plan.price) }), [...s.cat.methods.map((m) => [btn(m.name, `y:${m.id}`)]), [btn(t(L, "backPlans"), "m:buy")]]);
       }
       case "y": if (!s.plan) return menu(chat, s, from); s.method = v; return afterMethod(chat, s, from);
       case "r":
@@ -428,9 +443,10 @@ function createBot({ tg, api, cfg }) {
     }
     if (s.step === "country" && /^[A-Za-z]{2}$/.test(text)) {
       const code = text.toUpperCase();
-      if (s.countryList && !s.countryList.has(code)) return send(chat, t(L, "badCountry"));
+      if (!(await allCountries()).some((c) => c.code === code)) return send(chat, t(L, "badCountry")); // código válido aunque aún no vendamos allí: se explica en la pantalla siguiente
       s.country = code; return showPlans(chat, s, from);
     }
+    if (["plan", "method", "mode", "country"].includes(s.step)) return send(chat, t(L, "useButtons")); // a mitad de la compra no se pierde el progreso
     return menu(chat, s, from, t(L, "unknown"));
   }
 
