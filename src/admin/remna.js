@@ -298,5 +298,96 @@ async function removeHwid(db, cfg, sub, panelId, hwid, { fetchImpl } = {}) {
   return true;
 }
 
+// ---------- Datos en vivo de los paneles (tráfico, conexión, app) ----------
+// Remnawave 2.x/3.x guarda el tráfico y la última conexión en user.userTraffic; versiones anteriores, en el propio usuario.
+function liveUser(u, nodeNames) {
+  const t = u.userTraffic || {};
+  const node = t.lastConnectedNodeUuid ?? u.lastConnectedNodeUuid ?? null;
+  return {
+    status: u.status || null,
+    used_bytes: Number(t.usedTrafficBytes ?? u.usedTrafficBytes ?? 0) || 0,
+    lifetime_bytes: Number(t.lifetimeUsedTrafficBytes ?? u.lifetimeUsedTrafficBytes ?? 0) || 0,
+    limit_bytes: Number(u.trafficLimitBytes || 0) || 0,
+    online_at: t.onlineAt ?? u.onlineAt ?? null,
+    first_connected_at: t.firstConnectedAt ?? u.firstConnectedAt ?? null,
+    last_node: node ? nodeNames[node] || null : null,
+    user_agent: u.subLastUserAgent || null,
+    sub_opened_at: u.subLastOpenedAt || null,
+    hwid_limit: u.hwidDeviceLimit ?? null,
+    expire_at: u.expireAt || null,
+  };
+}
+
+const LIVE_TTL_MS = 10 * 1000; // la pantalla consulta cada pocos segundos: caché corta para no saturar los paneles
+const MAX_USERS = 20000;
+const liveCache = new WeakMap(); // db -> { at, value }
+
+// Lee todos los usuarios de cada panel (por páginas) y los asocia a nuestras suscripciones.
+async function liveSubscriptions(db, cfg, { fetchImpl, fresh = false } = {}) {
+  const c = liveCache.get(db);
+  if (!fresh && c && Date.now() - c.at < LIVE_TTL_MS) return c.value;
+  const subs = await db.collection("subscriptions").find({}).toArray();
+  const panelIds = [...new Set(subs.flatMap((s) => (s.accounts || []).map((a) => a.panel_id)))];
+  const panels = []; const byPanel = {};
+  for (const panelId of panelIds) {
+    try {
+      const p = await db.collection("panels").findOne({ id: panelId });
+      if (!p || !p.api_token) { panels.push({ panel_id: panelId, ok: false, error: "panel sin token de API" }); continue; }
+      const { rw } = await clientFor(db, cfg, panelId, { fetchImpl });
+      const nodeNames = {};
+      try { for (const n of (await rw.nodes()) || []) nodeNames[n.uuid] = n.name; } catch { /* sin nombres de nodo */ }
+      const users = { byName: new Map(), byShort: new Map() };
+      for (let start = 0; start < MAX_USERS;) {
+        const page = await rw.listUsers(start, 500);
+        const list = (page && (page.users || (Array.isArray(page) ? page : []))) || [];
+        for (const u of list) { const x = liveUser(u, nodeNames); if (u.username) users.byName.set(u.username, x); if (u.shortUuid) users.byShort.set(u.shortUuid, x); }
+        start += list.length;
+        if (!list.length || list.length < 500 || (page && page.total != null && start >= page.total)) break;
+      }
+      byPanel[panelId] = users;
+      panels.push({ panel_id: panelId, ok: true, users: users.byName.size || users.byShort.size });
+    } catch (e) { panels.push({ panel_id: panelId, ok: false, error: e.message }); }
+  }
+  const out = {};
+  for (const s of subs) {
+    const accounts = (s.accounts || []).map((a) => {
+      const pu = byPanel[a.panel_id];
+      const x = pu && ((a.rw_username && pu.byName.get(a.rw_username)) || pu.byShort.get(a.short_uuid));
+      return x ? { panel_id: a.panel_id, found: true, ...x } : { panel_id: a.panel_id, found: false, unavailable: !pu };
+    });
+    const found = accounts.filter((a) => a.found);
+    const last = (k) => found.map((a) => a[k]).filter(Boolean).sort().pop() || null;
+    out[s.id] = {
+      accounts,
+      used_bytes: found.reduce((n, a) => n + a.used_bytes, 0),
+      limit_bytes: found.length && found.every((a) => a.limit_bytes > 0) ? found.reduce((n, a) => n + a.limit_bytes, 0) : 0,
+      online_at: last("online_at"),
+      sub_opened_at: last("sub_opened_at"),
+      user_agent: (found.find((a) => a.sub_opened_at === last("sub_opened_at")) || {}).user_agent || null,
+      last_node: (found.find((a) => a.online_at === last("online_at")) || {}).last_node || null,
+    };
+  }
+  const value = { at: new Date().toISOString(), panels, subs: out };
+  liveCache.set(db, { at: Date.now(), value });
+  return value;
+}
+
+// Borra los usuarios de la suscripción en cada panel. Un usuario que ya no existe cuenta como borrado.
+async function deleteAccounts(db, cfg, sub, { fetchImpl } = {}) {
+  const results = [];
+  for (const acc of sub.accounts || []) {
+    try {
+      const { rw } = await clientFor(db, cfg, acc.panel_id, { fetchImpl });
+      let user;
+      try { user = await resolveRwUser(rw, acc); } catch (e) { if (e && e.code === "RW_NOT_FOUND") { results.push({ panel_id: acc.panel_id, ok: true, already_gone: true }); continue; } throw e; }
+      await rw.deleteUser(user);
+      results.push({ panel_id: acc.panel_id, ok: true });
+    } catch (e) { results.push({ panel_id: acc.panel_id, ok: false, error: e.message }); }
+  }
+  liveCache.delete(db);
+  return results;
+}
+
 module.exports = {
+  liveSubscriptions, deleteAccounts,
   syncExpiry, PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };
