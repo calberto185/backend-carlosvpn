@@ -68,8 +68,21 @@ function managementRouter({ db, cfg, fetchImpl }) {
   }));
 
   // --- Suscripciones ---
+  // Lista con el cliente y el plan de cada suscripción (lo que ya está en nuestra base; los datos de los paneles van en /live).
   r.get("/api/subscriptions", requirePerm("subscriptions", "view"), wrap(async (_req, res) => {
-    res.json({ subscriptions: (await ops.listSubscriptions(db)).map((s) => pres(s, false)) });
+    const [subs, cl, pl] = await Promise.all([ops.listSubscriptions(db), db.collection("clients").find({}).toArray(), db.collection("plans").find({}).toArray()]);
+    const cById = Object.fromEntries(cl.map((c) => [c.id, c])); const pById = Object.fromEntries(pl.map((p) => [p.id, p]));
+    const list = subs.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).map((s) => {
+      const c = s.client_id && cById[s.client_id]; const p = s.plan_id && pById[s.plan_id];
+      return { ...pres(s, false),
+        client: c ? { id: c.id, name: c.name, telegram_username: c.telegram_username || "", telegram_id: c.telegram_id || null, whatsapp: c.whatsapp || "", email: c.email || "", country: c.country || "" } : null,
+        plan: p ? { id: p.id, names: p.names || {} } : null };
+    });
+    res.json({ subscriptions: list });
+  }));
+  // Datos en vivo de los paneles (tráfico, conexión, app, estado en el panel). La pantalla lo consulta cada pocos segundos.
+  r.get("/api/subscriptions/live", requirePerm("subscriptions", "view"), wrap(async (req, res) => {
+    res.json(await remna.liveSubscriptions(db, cfg, { fetchImpl, fresh: req.query.fresh === "1" }));
   }));
   r.get("/api/subscriptions/:id", requirePerm("subscriptions", "view"), wrap(async (req, res) => {
     const s = await ops.getSubscriptionById(db, req.params.id);
@@ -92,6 +105,22 @@ function managementRouter({ db, cfg, fetchImpl }) {
       res.json({ subscription: pres(s, false), panel_sync });
     }));
   }
+  // Eliminar del todo: primero los usuarios en los paneles; si algún panel falla, no se borra nada aquí salvo ?force=1.
+  r.delete("/api/subscriptions/:id", requirePerm("subscriptions", "delete"), wrap(async (req, res) => {
+    const s = await ops.getSubscriptionById(db, req.params.id);
+    if (!s) return res.status(404).json({ error: "not_found" });
+    const force = req.query.force === "1";
+    const panel_sync = await remna.deleteAccounts(db, cfg, s, { fetchImpl });
+    const failed = panel_sync.filter((x) => !x.ok);
+    if (failed.length && !force) {
+      return res.status(409).json({ error: "panel_failed", message: "No se pudo borrar en algún panel; no se eliminó nada de nuestra base", panel_sync });
+    }
+    await db.collection("subscriptions").deleteOne({ id: s.id });
+    await db.collection("outbox").deleteMany({ sub_id: s.id, state: "pending" }); // avisos pendientes de esta suscripción
+    await audit(db, req, "subscription_delete", s.id, { label: s.label || "", client_id: s.client_id || null, plan_id: s.plan_id || null,
+      accounts: (s.accounts || []).map((a) => ({ panel_id: a.panel_id, rw_username: a.rw_username || null })), forced: !!(failed.length && force), panel_sync });
+    res.json({ ok: true, panel_sync, forced: !!(failed.length && force) });
+  }));
   r.post("/api/subscriptions/:id/extend", requirePerm("subscriptions", "update"), wrap(async (req, res) => {
     const s = await ops.extendSubscription(db, req.params.id, (req.body || {}).days);
     const sync = await remna.syncExpiry(db, cfg, s, { reactivated: s.reactivated, fetchImpl });

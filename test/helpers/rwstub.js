@@ -25,6 +25,11 @@ async function stubPanel(t, { failCreate: failInit = false, token = TOKEN } = {}
         const user = { id: nextId++, shortUuid: `short${nextId}abcdefgh`, status: "ACTIVE", ...body };
         users.set(user.username, user); return send(res, 201, { response: user });
       }
+      if (req.method === "GET" && p === "/api/users") {
+        const start = Number(u.searchParams.get("start") || 0), size = Number(u.searchParams.get("size") || 25);
+        const all = [...users.values()];
+        return send(res, 200, { response: { users: all.slice(start, start + size), total: all.length } });
+      }
       if (req.method === "GET" && (m = p.match(/^\/api\/users\/by-username\/(.+)$/))) { const x = users.get(decodeURIComponent(m[1])); return x ? send(res, 200, { response: x }) : send(res, 404, { message: "User not found" }); }
       if (req.method === "GET" && (m = p.match(/^\/api\/users\/by-short-uuid\/(.+)$/))) { const x = [...users.values()].find((q) => q.shortUuid === m[1]); return x ? send(res, 200, { response: x }) : send(res, 404, { message: "User not found" }); }
       if (req.method === "POST" && (m = p.match(/^\/api\/users\/(\d+)\/actions\/(enable|disable|reset-traffic|revoke|extend)$/))) {

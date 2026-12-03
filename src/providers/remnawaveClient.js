@@ -51,6 +51,8 @@ function createRwClient({ baseUrl, token, caddyKey, fetchImpl = fetch, timeoutMs
     // --- Usuarios ---
     getByUsername: (u) => request("GET", `/api/users/by-username/${enc(u)}`),
     getByShortUuid: (s) => request("GET", `/api/users/by-short-uuid/${enc(s)}`),
+    // Página de usuarios: { users: [...], total }.
+    listUsers: (start = 0, size = 500) => request("GET", `/api/users?start=${Number(start)}&size=${Number(size)}`),
     createUser: (body) => request("POST", "/api/users", body),
     // `id` (número) o `username` identifican al usuario en el PATCH; nunca `uuid`.
     updateUser: (body) => request("PATCH", "/api/users", body),
