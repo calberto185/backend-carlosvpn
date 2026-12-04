@@ -13,7 +13,19 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 const CONTROL_BUT_NL = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 const HTTP_URL = /^https?:\/\/[^\s<>"']+$/;
 
-const EMPTY = { sub_title: "", support_url: "", profile_web_url: "", announce: {}, happ_theme_mode: "none", happ_theme: null, happ_list: "user" };
+const EMPTY = { sub_title: "", support_url: "", profile_web_url: "", announce: {}, happ_theme_mode: "none", happ_theme: null, happ_list: "user", apps: {} };
+// Enlaces de descarga de la app que van en el mensaje de acceso al cliente (Happ). Las tiendas cambian a menudo
+// (en Rusia Apple retira y vuelve a publicar Happ con otro nombre), por eso se editan desde Ajustes; vacío = el de abajo.
+// Fuente: sitio oficial de Happ (happ.su / happ.info), diciembre de 2026.
+const APP_KEYS = ["ios", "ios_global", "android", "android_apk", "windows", "macos"];
+const DEFAULT_APPS = {
+  ios: "https://apps.apple.com/ru/app/happ-lite/id6799917773",
+  ios_global: "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
+  android: "https://play.google.com/store/apps/details?id=com.happproxy",
+  android_apk: "https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk",
+  windows: "https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe",
+  macos: "https://github.com/Happ-proxy/happ-desktop/releases/latest/download/Happ.macOS.universal.dmg",
+};
 const THEME_MODES = ["none", "custom", "reset"]; // none = no enviar; custom = tema exportado de Happ; reset = colores por defecto
 const MAX_THEME = 8000;
 // Lista de servidores en Happ: user = el cliente decide; expanded = se despliega en cada actualización (puede plegarla);
@@ -50,6 +62,27 @@ function cleanAnnounce(v) {
   return out;
 }
 
+// Enlaces de descarga por plataforma ({ ios: "https://...", ... }). Vacío = enlace por defecto; "-" = no mostrar esa línea.
+function cleanApps(v) {
+  if (v === null || v === "") return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw err("Los enlaces de descarga deben ser un objeto por plataforma");
+  const out = {};
+  for (const [k, raw] of Object.entries(v)) {
+    if (!APP_KEYS.includes(k)) throw err(`Plataforma desconocida "${k}" (válidas: ${APP_KEYS.join(", ")})`);
+    const x = String(raw ?? "").trim();
+    if (!x) continue;
+    out[k] = x === "-" ? "-" : cleanUrl(x, `Descarga (${k})`);
+  }
+  return out;
+}
+
+// Nombre corto para frases ("Gracias por elegir SVION"): de "SVION | СВИОН" toma la parte rusa en ruso y la primera en el resto.
+function brandFor(title, lang) {
+  const parts = String(title || "").split("|").map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return "";
+  return lang === "ru" && parts[1] ? parts[1] : parts[0];
+}
+
 // Tema de colores de Happ (iOS): el JSON que exporta el editor de temas de Happ. Su formato lo define Happ,
 // así que solo se exige un objeto plano con colores, números y listas de colores (sin código ni objetos anidados).
 function cleanTheme(v) {
@@ -73,7 +106,7 @@ function cleanTheme(v) {
 
 function present(doc) {
   if (!doc) return { ...EMPTY, updatedAt: null, updatedBy: null };
-  return { sub_title: doc.sub_title || "", support_url: doc.support_url || "", profile_web_url: doc.profile_web_url || "", announce: { ...(doc.announce || {}) }, happ_theme_mode: THEME_MODES.includes(doc.happ_theme_mode) ? doc.happ_theme_mode : "none", happ_theme: doc.happ_theme || null, happ_list: LIST_MODES.includes(doc.happ_list) ? doc.happ_list : "user", updatedAt: doc.updatedAt || null, updatedBy: doc.updatedBy || null };
+  return { sub_title: doc.sub_title || "", support_url: doc.support_url || "", profile_web_url: doc.profile_web_url || "", announce: { ...(doc.announce || {}) }, happ_theme_mode: THEME_MODES.includes(doc.happ_theme_mode) ? doc.happ_theme_mode : "none", happ_theme: doc.happ_theme || null, happ_list: LIST_MODES.includes(doc.happ_list) ? doc.happ_list : "user", apps: { ...(doc.apps || {}) }, updatedAt: doc.updatedAt || null, updatedBy: doc.updatedBy || null };
 }
 
 async function getGeneral(db, { fresh = false } = {}) {
@@ -92,6 +125,7 @@ async function updateGeneral(db, patch = {}, by = null) {
   if (patch.profile_web_url !== undefined) set.profile_web_url = cleanUrl(patch.profile_web_url, "Enlace del botón ⓘ");
   if (patch.announce !== undefined) set.announce = cleanAnnounce(patch.announce);
   if (patch.happ_theme !== undefined) set.happ_theme = cleanTheme(patch.happ_theme);
+  if (patch.apps !== undefined) set.apps = cleanApps(patch.apps);
   if (patch.happ_list !== undefined) {
     if (!LIST_MODES.includes(patch.happ_list)) throw err(`Modo de lista no válido (válidos: ${LIST_MODES.join(", ")})`);
     set.happ_list = patch.happ_list;
@@ -111,14 +145,24 @@ async function updateGeneral(db, patch = {}, by = null) {
   return getGeneral(db, { fresh: true });
 }
 
-// Valores del entorno que se usan cuando un campo está vacío (los muestra el panel como referencia).
-function defaults(cfg) {
+// Valores que se usan cuando un campo está vacío (los muestra el panel como referencia).
+// El mensaje por defecto lleva el nombre de la suscripción: el guardado en Ajustes o, si no hay, el del entorno.
+function defaults(cfg, s = null) {
+  const sub_title = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const title = (s && s.sub_title) || sub_title;
   return {
-    sub_title: cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`,
+    sub_title,
     support_url: cfg.supportUrl || "",
     profile_web_url: cfg.profileWebUrl || "",
-    announce: Object.fromEntries(LOCALES.map((l) => [l, t(l, "sub.announce")])),
+    announce: Object.fromEntries(LOCALES.map((l) => [l, t(l, "sub.announce", { brand: brandFor(title, l) })])),
+    apps: { ...DEFAULT_APPS },
   };
+}
+
+// Enlaces de descarga efectivos: lo guardado manda, vacío = por defecto, "-" = se omite.
+function appsOf(s) {
+  const saved = (s && s.apps) || {};
+  return Object.fromEntries(APP_KEYS.map((k) => [k, saved[k] === "-" ? "" : saved[k] || DEFAULT_APPS[k]]));
 }
 
 // Valor de la cabecera color-profile de Happ, o "" si no se envía.
@@ -137,9 +181,9 @@ function listHeaders(mode) {
 
 // Configuración que usa el agregador: lo guardado en el panel manda; lo vacío cae al entorno.
 function effective(cfg, s) {
-  if (!s) return cfg;
+  if (!s) return { ...cfg, apps: appsOf(null) };
   const d = defaults(cfg);
-  return { ...cfg, subTitle: s.sub_title || d.sub_title, supportUrl: s.support_url || d.support_url, profileWebUrl: s.profile_web_url || d.profile_web_url, announceByLang: { ...(s.announce || {}) }, happTheme: themeHeader(s), happList: listHeaders(s.happ_list) };
+  return { ...cfg, subTitle: s.sub_title || d.sub_title, supportUrl: s.support_url || d.support_url, profileWebUrl: s.profile_web_url || d.profile_web_url, announceByLang: { ...(s.announce || {}) }, happTheme: themeHeader(s), happList: listHeaders(s.happ_list), apps: appsOf(s) };
 }
 
-module.exports = { getGeneral, updateGeneral, defaults, effective, MAX_TITLE, MAX_ANNOUNCE, THEME_MODES, LIST_MODES };
+module.exports = { getGeneral, updateGeneral, defaults, effective, brandFor, appsOf, APP_KEYS, DEFAULT_APPS, MAX_TITLE, MAX_ANNOUNCE, THEME_MODES, LIST_MODES };

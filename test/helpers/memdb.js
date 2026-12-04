@@ -1,4 +1,4 @@
-// Mongo mínimo en memoria para pruebas (igualdad simple, $set, sort/limit).
+// Mongo mínimo en memoria para pruebas (igualdad simple, elemento de array, $set, sort/limit).
 function memDb() {
   const data = {};
   const col = (n) => {
@@ -7,7 +7,7 @@ function memDb() {
       if (v && typeof v === "object" && !(v instanceof Date) && !Array.isArray(v) && Object.keys(v).some((x) => x[0] === "$")) {
         return Object.entries(v).every(([op, x]) => (op === "$in" ? x.includes(d[k]) : op === "$ne" ? d[k] !== x : op === "$gte" ? d[k] >= x : op === "$lt" ? d[k] < x : op === "$lte" ? d[k] <= x : op === "$gt" ? d[k] > x : false));
       }
-      return d[k] === v;
+      return Array.isArray(d[k]) && !Array.isArray(v) ? d[k].includes(v) : d[k] === v; // como Mongo: un array "contiene" el valor
     };
     const match = (f) => (d) => Object.entries(f || {}).every(([k, v]) => ok(d, k, v));
     return {

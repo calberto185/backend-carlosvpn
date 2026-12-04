@@ -1,4 +1,5 @@
 // Lógica del bot de Telegram. Recibe `tg` y `api` por parámetro para poder probarla sin red.
+const QRCode = require("qrcode");
 const { t, norm, LANGS } = require("./strings");
 
 const TTL_MS = 24 * 3600e3;
@@ -474,6 +475,12 @@ function createBot({ tg, api, cfg }) {
           if (it.copy_from) { try { await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
           if (!done) await tg.sendMessage(it.to, it.text, { rows });
         } else if (it.kind === "client_message") await tg.sendMessage(it.to, it.text);
+        else if (it.kind === "access") {
+          // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
+          await tg.sendMessage(it.to, it.text);
+          // Si solo falla la foto no se reintenta todo (el texto ya llegó y ya lleva el enlace).
+          if (it.url) { try { await tg.sendPhoto(it.to, await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), it.url); } catch (e) { console.error("[bot] QR de acceso:", e.message); } }
+        }
         else await tg.sendMessage(it.to, it.text, { rows: [[btn(t(norm(it.lang) || "es", "buy"), "m:buy")]] });
         await api.ack(it.id, { ok: true }); sent++;
       }

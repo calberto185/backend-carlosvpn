@@ -6,8 +6,14 @@ function createRepo(db) {
     // Ajustes del panel (nombre de la suscripción, enlaces de los botones). Con caché corta.
     getSettings: () => settings.getGeneral(db),
     async getByToken(token) {
-      const sub = await db.collection("subscriptions").findOne({ sub_token: token });
-      if (!sub) return null;
+      let sub = await db.collection("subscriptions").findOne({ sub_token: token });
+      // Enlace anterior a una regeneración: responde "tu enlace cambió" (sin servidores) en vez de 404,
+      // así la app del cliente borra los servidores viejos y le dice que pida el nuevo.
+      if (!sub) {
+        const old = await db.collection("subscriptions").findOne({ old_tokens: token });
+        if (!old) return null;
+        sub = { ...old, status: "revoked" };
+      }
       const panels = {};
       for (const a of sub.accounts || []) {
         if (!panels[a.panel_id]) {
