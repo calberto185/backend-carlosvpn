@@ -83,4 +83,20 @@ async function enqueueReply(db, cfg, msg, client, text, { now = Date.now() } = {
   return put(db, doc);
 }
 
-module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, STALE_MIN };
+// Alguien se registró en el bot con un correo que ya usa otro cliente (p. ej. uno creado a mano en el panel).
+// No se unen solos (sería entregar las suscripciones de otro a quien escriba su correo): el admin decide.
+async function enqueueDuplicateContact(db, cfg, { field, value, telegram_id, telegram_username, name, existing }, { now = Date.now() } = {}) {
+  const ids = cfg.adminTelegramIds || [];
+  const who = [name, telegram_username ? `@${telegram_username}` : "", `TG ${telegram_id}`].filter(Boolean).join(" · ");
+  const ex = existing ? [existing.name, existing.telegram_username ? `@${existing.telegram_username}` : "", existing.telegram_id ? `TG ${existing.telegram_id}` : "sin Telegram"].filter(Boolean).join(" · ") : "otro cliente";
+  const text = [`⚠️ Registro en el bot con un ${field} que ya tiene otro cliente`, `👤 Nuevo: ${who}`, `📧 ${value}`, `📁 Ya registrado: ${ex}`, "",
+    `Si es la misma persona: en el panel, Clientes → abre su ficha y pon el Telegram ID ${telegram_id}. Al bot se le pidió otro correo o seguir sin correo.`].join("\n");
+  const out = [];
+  for (const admin of ids) {
+    const id = await put(db, base(`adm|dup|${field}|${value}|${telegram_id}|${admin}`, admin, text.slice(0, 3900), { kind: "admin_duplicate", actions: [], copy_from: null }, now));
+    if (id) out.push(id);
+  }
+  return out;
+}
+
+module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, STALE_MIN };

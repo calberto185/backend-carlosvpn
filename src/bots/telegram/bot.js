@@ -130,7 +130,16 @@ function createBot({ tg, api, cfg }) {
   }
   async function regFinish(chat, s, from) {
     const r = s.reg, after = s.afterReg;
-    await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true });
+    try {
+      await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true });
+    } catch (e) {
+      // Ese correo ya es de otro cliente: se pide otro (o seguir sin correo) y se vuelve al resumen.
+      if (e.status === 409 && e.body && e.body.field === "email") {
+        r.email = ""; r.fixEmail = true; s.step = "reg_email";
+        return send(chat, t(s.lang, "dupEmail"), [[btn(t(s.lang, "skip"), "rg:skip:email")]]);
+      }
+      throw e;
+    }
     s.country = r.country;
     await menu(chat, s, from, t(s.lang, "regDone"));
     if (after === "buy") return startBuy(chat, s, from);
@@ -342,7 +351,7 @@ function createBot({ tg, api, cfg }) {
         if (a === "name" && s.step === "reg_name") { s.reg.name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim().slice(0, 100); return regCountry(chat, s, from); }
         if (a === "cl" && s.reg) return regCountryList(chat, s, Number(b) || 0);
         if (a === "cy" && s.reg) { s.reg.country = b; return askEmail(chat, s); }
-        if (a === "skip" && s.reg && s.step === "reg_email") { s.reg.email = ""; return askPhone(chat, s); }
+        if (a === "skip" && s.reg && s.step === "reg_email") { s.reg.email = ""; if (s.reg.fixEmail) { s.reg.fixEmail = false; return regSummary(chat, s); } return askPhone(chat, s); }
         if (a === "redo") return startReg(chat, s, from);
         if (a === "ok" && s.reg && s.step === "reg_confirm") return regFinish(chat, s, from);
         return menu(chat, s, from);
@@ -423,7 +432,9 @@ function createBot({ tg, api, cfg }) {
     if (s.step === "reg_country" && text) return regCountrySearch(chat, s, text);
     if (s.step === "reg_email") {
       if (!EMAIL.test(text)) return send(chat, t(L, "badEmail"), [[btn(t(L, "skip"), "rg:skip:email")]]);
-      s.reg.email = text.toLowerCase(); return askPhone(chat, s);
+      s.reg.email = text.toLowerCase();
+      if (s.reg.fixEmail) { s.reg.fixEmail = false; return regSummary(chat, s); } // corrigiendo un correo repetido: el resto ya está
+      return askPhone(chat, s);
     }
     if (s.step === "reg_phone") {
       if (text === t(L, "skip")) { s.reg.phone = ""; return regSummary(chat, s); }

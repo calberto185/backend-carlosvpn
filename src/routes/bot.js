@@ -120,7 +120,17 @@ function botRouter({ db, cfg, fetchImpl }) {
     const cur = await db.collection("clients").findOne({ telegram_id: tid });
     let c;
     try { c = cur ? await clients.updateClient(db, cur.id, data) : await clients.createClient(db, { ...data, source: "telegram", state: "activo" }, "bot"); }
-    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message }); throw e; }
+    catch (e) {
+      // Correo de otro cliente: 409 para que el bot pida otro, y aviso al admin por si es la misma persona.
+      if (e.code === "VALIDATION" && e.field === "email") {
+        const existing = await db.collection("clients").findOne({ id: e.existing_id });
+        await adminNotify.enqueueDuplicateContact(db, cfg, { field: "email", value: String(data.email).toLowerCase(), telegram_id: tid, telegram_username: data.telegram_username, name: data.name, existing })
+          .catch((x) => console.error("[bot] aviso de duplicado:", x.message));
+        return res.status(409).json({ error: "duplicate", field: "email", message: e.message });
+      }
+      if (e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
+      throw e;
+    }
     const now = new Date();
     await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: c.registered_at || now, tc_accepted_at: b.tc === true ? now : (c.tc_accepted_at || null), updatedAt: now } });
     await audit(db, req, "client_register", c.id, { source: "telegram" });

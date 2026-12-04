@@ -77,7 +77,7 @@ async function assertUnique(db, v, selfId) {
   for (const k of ["email", "whatsapp", "telegram_id"]) {
     if (!v[k]) continue;
     const dup = await db.collection("clients").findOne({ [k]: v[k] });
-    if (dup && dup.id !== selfId) throw err(`Ya existe un cliente con ese ${k}`);
+    if (dup && dup.id !== selfId) throw Object.assign(err(`Ya existe un cliente con ese ${k}`), { field: k, existing_id: dup.id });
   }
 }
 
