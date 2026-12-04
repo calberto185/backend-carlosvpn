@@ -155,13 +155,57 @@ function createBot({ tg, api, cfg }) {
   const subLabel = (x) => x.label || x.plan_name || x.id.slice(0, 6);
   const statusOf = (L, x) => t(L, `s_${x.status === "suspended" ? "suspended" : x.phase === "grace" ? "grace" : x.phase === "expired" ? "expired" : "active"}`);
   const daysText = (L, iso) => { const n = Math.ceil((new Date(iso) - Date.now()) / 86400e3); return n > 0 ? t(L, "daysLeft", { n }) : n === 0 ? t(L, "today") : t(L, "daysOver", { n: -n }); };
-  async function myVpn(chat, s, from) {
-    const p = await profile(s, from);
-    if (!p.subs.length) return send(chat, t(s.lang, "noVpn"), [[btn(t(s.lang, "kb_plans"), "m:buy")]]);
-    const lines = p.subs.map((x) => t(s.lang, "vpnLine", { label: subLabel(x), status: statusOf(s.lang, x), date: day(x.expires_at), days: daysText(s.lang, x.expires_at) }));
-    const rows = p.subs.map((x) => [btn(`📲 ${subLabel(x)}`, `qr:${x.id}`)]);
-    rows.push([btn(t(s.lang, "renewBtn"), "m:buy")]);
-    return send(chat, `${t(s.lang, "vpnTitle")}\n\n${lines.join("\n\n")}`, rows);
+  // «Mi VPN»: por suscripción, estado y vencimiento + datos en vivo del panel (consumo, conexión, nodo, dispositivos, app).
+  const gb = (n) => { const v = Number(n || 0); return v >= 1024 ** 3 ? `${(v / 1024 ** 3).toFixed(v >= 10 * 1024 ** 3 ? 0 : 1)} GB` : `${Math.round(v / 1024 ** 2)} MB`; };
+  const rel = (L, iso) => {
+    if (!iso) return "—";
+    const d = (new Date(iso).getTime() - Date.now()) / 1000, a = Math.abs(d);
+    let f; try { f = new Intl.RelativeTimeFormat(L, { numeric: "auto" }); } catch { f = new Intl.RelativeTimeFormat("en", { numeric: "auto" }); }
+    return a < 3600 ? f.format(Math.round(d / 60), "minute") : a < 86400 ? f.format(Math.round(d / 3600), "hour") : f.format(Math.round(d / 86400), "day");
+  };
+  const ONLINE_MS = 3 * 60e3;
+  const appName = (ua) => { const [n, v, os] = String(ua || "").split("/"); return [n, v].filter(Boolean).join(" ") + (os ? ` (${os})` : ""); };
+  function vpnBlock(L, x) {
+    const lines = [t(L, "vHead", { label: subLabel(x), plan: x.plan_name && x.plan_name !== subLabel(x) ? ` — ${x.plan_name}` : "" }),
+      t(L, "vStatus", { status: statusOf(L, x), date: day(x.expires_at), days: daysText(L, x.expires_at) })];
+    const l = x.live;
+    if (!l || !l.available) { lines.push(t(L, "vNoLive")); return lines.join("\n"); }
+    lines.push(l.limit_bytes ? t(L, "vTraffic", { used: gb(l.used_bytes), limit: gb(l.limit_bytes), pct: Math.min(100, Math.round((l.used_bytes * 100) / l.limit_bytes)) }) : t(L, "vTrafficUnl", { used: gb(l.used_bytes) }));
+    const node = l.last_node ? ` · ${l.last_node}` : "";
+    const online = l.online_at && Date.now() - new Date(l.online_at).getTime() < ONLINE_MS;
+    lines.push(online ? t(L, "vOnline", { node }) : l.online_at ? t(L, "vLast", { when: rel(L, l.online_at), node }) : t(L, "vNever"));
+    lines.push(l.hwid_limit ? t(L, "vDevices", { n: l.devices.length, max: l.hwid_limit }) : t(L, "vDevicesNoMax", { n: l.devices.length }));
+    if (l.user_agent) lines.push(t(L, "vApp", { app: appName(l.user_agent), when: rel(L, l.sub_opened_at) }));
+    return lines.join("\n");
+  }
+  async function myVpn(chat, s, from, { fresh = false } = {}) {
+    const L = s.lang;
+    const st = await api.status(from.id, L, fresh);
+    if (!st.subscriptions.length) return send(chat, t(L, "noVpn"), [[btn(t(L, "kb_plans"), "m:buy")]]);
+    const rows = st.subscriptions.map((x) => [btn(`📲 ${subLabel(x)}`, `qr:${x.id}`), btn(t(L, "btnDevices"), `dv:${x.id}`)]);
+    rows.push([btn(t(L, "btnRefresh"), "vp:r"), btn(t(L, "renewBtn"), "m:buy")]);
+    return send(chat, `${t(L, "vpnTitle")}\n\n${st.subscriptions.map((x) => vpnBlock(L, x)).join("\n\n")}`, rows);
+  }
+  // Dispositivos de una suscripción: el cliente puede quitar los que ya no usa para liberar cupo.
+  async function devicesScreen(chat, s, from, subId, { fresh = false, note = "" } = {}) {
+    const L = s.lang;
+    const st = await api.status(from.id, L, fresh);
+    const x = st.subscriptions.find((y) => y.id === subId);
+    if (!x) return myVpn(chat, s, from);
+    const l = x.live;
+    if (!l || !l.available) return send(chat, t(L, "vNoLive"), [[btn(t(L, "btnBackVpn"), "vp:r")]]);
+    s.devs = { subId, ids: l.devices.map((d) => d.id) }; // el HWID no cabe en el botón (64 bytes): va por posición
+    const lines = l.devices.map((d, i) => t(L, "devLine", { i: i + 1, model: d.model || d.platform || "?", os: [d.platform, d.os_version].filter(Boolean).join(" ") || "—", date: day(d.created_at) || "—" }));
+    const text = [note, t(L, "devTitle", { label: subLabel(x), n: l.devices.length, max: l.hwid_limit ?? "∞" }), "", l.devices.length ? lines.join("\n") : t(L, "devNone"), "", t(L, "devHint")].filter((v, i) => i > 0 || v).join("\n");
+    const rows = l.devices.map((d, i) => [btn(t(L, "devRemove", { i: i + 1 }), `dx:${i}`)]);
+    rows.push([btn(t(L, "btnBackVpn"), "vp:r")]);
+    return send(chat, text, rows);
+  }
+  async function removeDevice(chat, s, from, idx) {
+    const d = s.devs, hwid = d && d.ids[Number(idx)];
+    if (!hwid) return myVpn(chat, s, from);
+    await api.removeDevice(d.subId, from.id, hwid);
+    return devicesScreen(chat, s, from, d.subId, { fresh: true, note: t(s.lang, "devRemoved") + "\n" });
   }
   async function sendConfig(chat, s, from, id) {
     const { url } = await api.link(id, from.id);
@@ -175,8 +219,16 @@ function createBot({ tg, api, cfg }) {
     if (p.subs.length === 1) return sendConfig(chat, s, from, p.subs[0].id);
     return send(chat, t(s.lang, "configPick"), p.subs.map((x) => [btn(`📲 ${subLabel(x)} · ${day(x.expires_at)}`, `qr:${x.id}`)]));
   }
-  const supportScreen = (chat, s) => send(chat, t(s.lang, "supportText", { support: cfg.supportUrl ? `: ${cfg.supportUrl}` : "" }),
-    [[btn(t(s.lang, "guideBtn"), "sp:guide")], ...((cfg.adminIds || []).length ? [[btn(t(s.lang, "supportMsg"), "sp:msg")]] : []), ...(cfg.supportUrl ? [[{ text: t(s.lang, "supportBtn"), url: cfg.supportUrl }]] : [])]);
+  // «Contactar a soporte» ya no abre el chat directo: primero el bot le manda a soporte la ficha del cliente
+  // (cuenta, plan, estado, consumo, dispositivos, pagos) y luego le da al cliente el enlace para escribir.
+  const supportScreen = (chat, s) => send(chat, t(s.lang, "supportText", { support: "" }),
+    [[btn(t(s.lang, "guideBtn"), "sp:guide")], ...(cfg.supportUrl ? [[btn(t(s.lang, "supportBtn"), "sp:ct")]] : []), ...((cfg.adminIds || []).length ? [[btn(t(s.lang, "supportMsg"), "sp:msg")]] : [])]);
+  async function contactSupport(chat, s, from) {
+    let ok = false;
+    try { ok = (await api.supportContact({ telegram_id: from.id, telegram_username: from.username || "", name: [from.first_name, from.last_name].filter(Boolean).join(" ") })).notified > 0; }
+    catch (e) { console.error("[bot] ficha a soporte:", e.message); } // si falla, el cliente igual puede escribir
+    return send(chat, t(s.lang, ok ? "supportContacted" : "supportDirect"), [[{ text: t(s.lang, "supportOpen"), url: cfg.supportUrl }]]);
+  }
   const guideScreen = (chat, s, os) => os
     ? send(chat, t(s.lang, `guide_${os}`), [[btn(t(s.lang, "kb_config"), "m:cfg")], [btn(t(s.lang, "guideBtn"), "sp:guide")]])
     : send(chat, t(s.lang, "guidePick"), ["android", "ios", "windows", "macos"].map((o) => [btn(t(s.lang, `os_${o}`), `gd:${o}`)]));
@@ -357,9 +409,13 @@ function createBot({ tg, api, cfg }) {
         return menu(chat, s, from);
       }
       case "qr": return sendConfig(chat, s, from, v);
+      case "vp": return myVpn(chat, s, from, { fresh: true });
+      case "dv": return devicesScreen(chat, s, from, v);
+      case "dx": return removeDevice(chat, s, from, v);
       case "gd": return guideScreen(chat, s, v);
       case "sp":
         if (v === "guide") return guideScreen(chat, s);
+        if (v === "ct" && cfg.supportUrl) return contactSupport(chat, s, from);
         if (v === "msg") { const p = await profile(s, from); if (!p.registered) return send(chat, t(L, "msgNeedReg")); s.step = "msg"; return send(chat, t(L, "askMsg")); }
         break;
       case "l": if (norm(v)) { s.lang = v; return menu(chat, s, from); } break;

@@ -48,7 +48,7 @@ async function boot(t, botCfg = {}, { admins = [], register = true } = {}) {
   const buttons = () => last().rows.flat().map((b) => b.callback_data || b.url);
   const call = (path, { method = "GET", body, token } = {}) => fetch(base + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const adm = async () => (await (await call("/api/auth/login", { method: "POST", body: { email: "admin@test.com", password: PW, mode: "token" } })).json()).token;
-  return { db, bot, tg, out, say, tap, adminSay, adminTap, last, buttons, call, adm, api, cfg: CFG };
+  return { db, bot, tg, out, say, tap, adminSay, adminTap, last, buttons, call, adm, api, cfg: CFG, stub };
 }
 
 test("cadenas del bot: los 7 idiomas tienen las mismas claves y ninguna variable rota", () => {
@@ -250,7 +250,7 @@ test("registro por la API: país obligatorio y válido, no duplica clientes, el 
 
 test("soporte: guía por sistema, mensaje al admin con botón Responder, respuesta al cliente, límite por hora y orden duplicada reutilizada", async (t) => {
   const s = await boot(t, { supportUrl: "https://t.me/soporte" }, { admins: ["900001"] });
-  await s.say("🆘 Soporte"); assert.deepEqual(s.buttons(), ["sp:guide", "sp:msg", "https://t.me/soporte"]);
+  await s.say("🆘 Soporte"); assert.deepEqual(s.buttons(), ["sp:guide", "sp:ct", "sp:msg"], "contactar pasa por el bot (ficha previa a soporte)");
   await s.tap("sp:guide"); assert.deepEqual(s.buttons(), ["gd:android", "gd:ios", "gd:windows", "gd:macos"]);
   await s.tap("gd:ios"); assert.match(s.last().text, /Streisand/);
   await s.tap("sp:msg"); await s.say("Mi VPN no conecta en Wi-Fi");
@@ -327,4 +327,61 @@ test("registro con un correo que ya tiene otro cliente: el bot pide otro (o segu
   await s.tap("rg:ok");
   const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
   assert.equal(c.email, "juan.nuevo@test.com"); assert.ok(c.registered_at);
+});
+
+// Suscripción del cliente de prueba (TG 111) con datos en vivo en el panel falso.
+async function withSub(s) {
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  const sub = (await remna.provisionFromPlan(s.db, s.cfg, { plan_id: "mensual", label: "Juan iPhone" }, { publicBaseUrl: s.cfg.publicBaseUrl })).doc;
+  await clients.linkSubscription(s.db, c.id, sub.id);
+  const u = [...s.stub.users.values()][0];
+  Object.assign(u, { trafficLimitBytes: 50 * 1024 ** 3, hwidDeviceLimit: 3, subLastUserAgent: "Happ/3.1.0/ios", subLastOpenedAt: new Date(Date.now() - 300e3).toISOString(),
+    userTraffic: { usedTrafficBytes: 3.2 * 1024 ** 3, onlineAt: new Date(Date.now() - 30e3).toISOString(), lastConnectedNodeUuid: "n1" } });
+  return { c, sub };
+}
+
+test("Mi VPN: consumo, conexión, nodo, dispositivos y app en vivo; el cliente puede quitar un dispositivo", async (t) => {
+  const s = await boot(t);
+  const { sub } = await withSub(s);
+  await s.say("/start"); await s.say("📊 Mi VPN");
+  const txt = s.last().text;
+  assert.match(txt, /Juan iPhone — Mensual/); assert.match(txt, /3\.2 GB de 50 GB \(6%\)/); assert.match(txt, /Conectado ahora · ru-1/);
+  assert.match(txt, /Dispositivos: 1 de 3/); assert.match(txt, /Happ 3\.1\.0 \(ios\)/);
+  assert.ok(s.buttons().includes(`dv:${sub.id}`) && s.buttons().includes("vp:r") && s.buttons().includes(`qr:${sub.id}`));
+  await s.tap(`dv:${sub.id}`);
+  assert.match(s.last().text, /Dispositivos de Juan iPhone \(1 de 3\)/); assert.match(s.last().text, /Pixel · android 14/);
+  assert.ok(!s.last().text.includes("HW-1"), "el HWID no se muestra al cliente");
+  await s.tap("dx:0");
+  assert.ok(s.stub.log.some((l) => l.url === "/api/hwid/devices/delete" && l.body.hwid === "HW-1"), "se quitó en el panel");
+  assert.match(s.last().text, /Dispositivo quitado/);
+  // Otro cliente no puede quitar dispositivos ajenos
+  const r = await s.call(`/api/bot/subscriptions/${sub.id}/hwid/HW-1?telegram_id=999`, { method: "DELETE" });
+  assert.notEqual(r.status, 200);
+});
+
+test("Contactar a soporte: la ficha del cliente (plan, estado, consumo, pagos) llega a soporte antes de que escriba", async (t) => {
+  const s = await boot(t, { supportUrl: "https://t.me/soporte_vpn" }, { admins: [900001] });
+  await withSub(s);
+  await s.say("/start"); await s.say("🆘 Soporte");
+  assert.ok(s.buttons().includes("sp:ct"), "el botón ya no abre el chat directo");
+  await s.tap("sp:ct");
+  assert.match(s.last().text, /Ya le enviamos a soporte tus datos/); assert.equal(s.last().rows[0][0].url, "https://t.me/soporte_vpn");
+  const card = (await s.db.collection("outbox").find({ kind: "admin_support" }).toArray());
+  assert.equal(card.length, 1); assert.equal(card[0].to, "900001");
+  assert.match(card[0].text, /Juan · @juanvpn · TG 111/); assert.match(card[0].text, /Juan iPhone — Mensual · ✅ activa/);
+  assert.match(card[0].text, /3\.2 GB \/ 50 GB · 🟢 conectado ahora · ru-1/); assert.match(card[0].text, /1\/3 dispositivos \(Pixel\)/); assert.match(card[0].text, /App: Happ\/3\.1\.0\/ios/);
+  assert.deepEqual(card[0].actions.map((a) => a.data), [`ap:cv:${card[0].client_id}`]);
+  await s.tap("sp:ct");
+  assert.equal((await s.db.collection("outbox").find({ kind: "admin_support" }).toArray()).length, 1, "no repite la ficha en 10 minutos");
+  // El mensaje por el bot también lleva la ficha
+  await s.tap("sp:msg"); await s.say("No me conecta desde ayer");
+  const m = (await s.db.collection("outbox").find({ kind: "admin_message" }).toArray())[0];
+  assert.match(m.text, /No me conecta desde ayer/); assert.match(m.text, /Datos del cliente/); assert.match(m.text, /50 GB/);
+});
+
+test("Contactar a soporte sin cuenta: soporte sabe que aún no se registró", async (t) => {
+  const s = await boot(t, { supportUrl: "https://t.me/soporte_vpn" }, { admins: [900001], register: false });
+  await s.say("/start"); await s.say("🆘 Soporte"); await s.tap("sp:ct");
+  const card = (await s.db.collection("outbox").find({ kind: "admin_support" }).toArray())[0];
+  assert.match(card.text, /Aún no tiene cuenta/); assert.match(card.text, /TG 111/);
 });

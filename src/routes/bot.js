@@ -14,6 +14,7 @@ const { audit } = require("../lib/audit");
 const notify = require("../notify/service");
 const adminNotify = require("../notify/admin");
 const remna = require("../admin/remna");
+const status = require("../admin/clientStatus");
 const { phase } = require("../lib/lifecycle");
 const QRCode = require("qrcode");
 
@@ -149,8 +150,41 @@ function botRouter({ db, cfg, fetchImpl }) {
     if (recent.length >= 5) return res.status(429).json({ error: "rate_limited", message: "Demasiados mensajes, inténtalo más tarde" });
     const msg = { id: crypto.randomUUID(), client_id: found.client.id, direction: "in", channel: "telegram", text, read: false, createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
-    const sent = await adminNotify.enqueueClientMessage(db, cfg, msg, found.client);
+    let card = "";
+    try { card = status.supportCard(await status.clientStatus(db, cfg, found.client, { fetchImpl }), { title: "📋 Datos del cliente" }); } catch (e) { console.error("[bot] ficha:", e.message); }
+    const sent = await adminNotify.enqueueClientMessage(db, cfg, msg, found.client, { card });
     res.status(201).json({ id: msg.id, notified: sent.length });
+  }));
+
+  // «Mi VPN»: suscripciones con consumo, conexión, nodo, app y dispositivos (datos en vivo de los paneles).
+  r.get("/api/bot/status", wrap(async (req, res) => {
+    const found = await payments.findClient(db, { client: { telegram_id: req.query.telegram_id } });
+    if (!found.client) return res.json({ client: null, subscriptions: [], payments: [] });
+    const st = await status.clientStatus(db, cfg, found.client, { lang: langOf(req), fetchImpl, fresh: req.query.fresh === "1" });
+    // El cliente ve sus dispositivos sin el HWID completo (solo lo necesario para quitarlos).
+    res.json({ ...st, subscriptions: st.subscriptions.map((s) => ({ ...s, live: s.live && { ...s.live, devices: s.live.devices.map((d) => ({ id: d.hwid, platform: d.platform, os_version: d.os_version, model: d.model, created_at: d.created_at })) } })) });
+  }));
+  // Quitar un dispositivo propio (libera cupo del límite). Solo el dueño de la suscripción.
+  r.delete("/api/bot/subscriptions/:id/hwid/:hwid", wrap(async (req, res) => {
+    const found = await payments.findClient(db, { client: { telegram_id: req.query.telegram_id } });
+    const s = await ops.getSubscriptionById(db, req.params.id);
+    if (!found.client || !s || s.client_id !== found.client.id || s.status === "revoked") return res.status(404).json({ error: "not_found" });
+    const removed = await status.removeDevice(db, cfg, s, String(req.params.hwid), { fetchImpl });
+    if (!removed) return res.status(502).json({ error: "panel_error", message: "No se pudo quitar el dispositivo" });
+    await audit(db, req, "client_hwid_remove", s.id, { source: "telegram" });
+    res.json({ ok: true });
+  }));
+  // «Contactar a soporte»: soporte recibe la ficha del cliente antes de que este le escriba.
+  r.post("/api/bot/support/contact", wrap(async (req, res) => {
+    const b = req.body || {};
+    const tid = Number(b.telegram_id);
+    if (!Number.isInteger(tid) || tid <= 0) return res.status(400).json({ error: "validation", message: "telegram_id requerido" });
+    const found = await payments.findClient(db, { client: { telegram_id: tid } });
+    const st = found.client ? await status.clientStatus(db, cfg, found.client, { fetchImpl }) : null;
+    const text = status.supportCard(st, { tg: { id: tid, username: String(b.telegram_username || "").slice(0, 64), name: String(b.name || "").slice(0, 100) } });
+    const sent = await adminNotify.enqueueSupportCard(db, cfg, { who: found.client ? found.client.id : `tg${tid}`, client_id: found.client ? found.client.id : null, text });
+    if (found.client) await audit(db, req, "client_support_contact", found.client.id, { source: "telegram" });
+    res.json({ notified: sent.length });
   }));
 
   // Últimos pagos del cliente (para «Mis pagos»).
