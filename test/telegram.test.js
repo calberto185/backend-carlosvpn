@@ -257,13 +257,17 @@ test("soporte: guía por sistema, mensaje al admin con botón Responder, respues
   assert.match(s.last().text, /Mensaje enviado/);
   assert.equal(await s.bot.pump(), 1);
   const adminMsg = s.out.find((o) => o.chat === "900001" && /Mi VPN no conecta/.test(o.text)); assert.ok(adminMsg, "el admin recibe el mensaje");
-  assert.match(adminMsg.text, /Juan/); const reply = adminMsg.rows[0][0].callback_data; assert.match(reply, /^ap:m:/);
+  assert.match(adminMsg.text, /Juan/); const reply = adminMsg.rows[0][0].callback_data; assert.match(reply, /^ap:cm:/, "Responder abre la conversación");
   await s.adminTap("not-a-reply"); // botón desconocido: no rompe
-  await s.adminTap(reply); await s.adminSay("Prueba con otro servidor, por favor");
-  assert.match(s.last().text, /Respuesta enviada/);
-  await s.bot.pump(); const toClient = s.out.filter((o) => o.chat === "111").pop(); assert.match(toClient.text, /otro servidor/);
+  await s.adminTap(reply); assert.match(s.last().text, /Conversación abierta con Juan/); assert.match(s.last().text, /Mi VPN no conecta/, "muestra los últimos mensajes");
+  await s.adminSay("Prueba con otro servidor, por favor");
+  assert.match(s.last().text, /Enviado a Juan/); assert.ok(s.buttons().some((b) => b.startsWith("ap:cx:")), "ofrece cerrar la conversación");
+  await s.bot.pump(); const toClient = s.out.filter((o) => o.chat === "111"); assert.ok(toClient.some((o) => /otro servidor/.test(o.text)));
+  assert.match(toClient.pop().text, /responder aquí mismo/, "al cliente se le dice que puede responder ahí");
+  await s.adminTap(`ap:cx:${(await s.db.collection("clients").findOne({ telegram_id: 111 })).id}`); assert.match(s.out.filter((o) => String(o.chat) === "900001").map((o) => o.text).join("\n"), /cerrada/);
+  await s.bot.pump(); assert.match(s.out.filter((o) => o.chat === "111").pop().text, /cerró la conversación/);
   // un no-admin no puede responder por la API
-  const msgId = reply.slice(5);
+  const msgId = (await s.db.collection("messages").find({ direction: "in" }).toArray())[0].id;
   assert.equal((await s.call(`/api/bot/admin/messages/${msgId}/reply`, { method: "POST", body: { by: "555", text: "x" } }).catch(() => ({ status: 0 }))).status, 401, "sin clave de servicio no entra");
   for (let i = 0; i < 4; i++) { await s.tap("sp:msg"); await s.say("otro " + i); }
   await s.tap("sp:msg"); await s.say("demasiados"); assert.match(s.last().text, /muchos mensajes/);
@@ -291,8 +295,9 @@ test("admin en el bot: clientes por estado con paginación y búsqueda, ficha, s
   const before = new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime();
   await s.adminTap(`ap:ex:${sub.id}:30`); assert.match(s.last().text, /\+30 días/);
   assert.equal(Math.round((new Date((await s.db.collection("subscriptions").findOne({ id: sub.id })).expires_at).getTime() - before) / 864e5), 30);
-  await s.adminTap(`ap:cm:${cid}`); await s.adminSay("Hola Juan, tu pago está al día"); assert.match(s.last().text, /Mensaje enviado/);
-  await s.bot.pump(); assert.match(s.out.filter((o) => o.chat === "111").pop().text, /pago está al día/);
+  await s.adminTap(`ap:cm:${cid}`); await s.adminSay("Hola Juan, tu pago está al día"); assert.match(s.last().text, /Enviado a Juan/);
+  await s.bot.pump(); assert.ok(s.out.filter((o) => o.chat === "111").some((o) => /pago está al día/.test(o.text)));
+  await s.adminSay("/cerrar"); assert.ok(s.out.some((o) => o.chat === 900001 && /cerrada/.test(o.text)) || s.out.some((o) => String(o.chat) === "900001" && /cerrada/.test(o.text)));
   // un Telegram que no es admin no puede usar estas rutas ni los botones
   await s.adminTap(`ap:ss:${sub.id}`, { id: 555 }); assert.equal((await s.db.collection("subscriptions").findOne({ id: sub.id })).status, "active");
   await assert.rejects(s.api.adminSub("555", sub.id, "suspend"), (e) => e.status === 403);
@@ -368,9 +373,9 @@ test("Contactar a soporte: la ficha del cliente (plan, estado, consumo, pagos) l
   assert.match(s.last().text, /Ya le enviamos a soporte tus datos/); assert.equal(s.last().rows[0][0].url, "https://t.me/soporte_vpn");
   const card = (await s.db.collection("outbox").find({ kind: "admin_support" }).toArray());
   assert.equal(card.length, 1); assert.equal(card[0].to, "900001");
-  assert.match(card[0].text, /Juan · @juanvpn · TG 111/); assert.match(card[0].text, /Juan iPhone — Mensual · ✅ activa/);
+  assert.match(card[0].text, /Juan · @juanvpn · TG 111/); assert.match(card[0].text, /Cliente desde \d{4}-\d{2}-\d{2}/); assert.match(card[0].text, /Juan iPhone — Mensual · ✅ activa/);
   assert.match(card[0].text, /3\.2 GB \/ 50 GB · 🟢 conectado ahora · ru-1/); assert.match(card[0].text, /1\/3 dispositivos \(Pixel\)/); assert.match(card[0].text, /App: Happ\/3\.1\.0\/ios/);
-  assert.deepEqual(card[0].actions.map((a) => a.data), [`ap:cv:${card[0].client_id}`]);
+  assert.deepEqual(card[0].actions.map((a) => a.data), [`ap:cm:${card[0].client_id}`, `ap:cv:${card[0].client_id}`]);
   await s.tap("sp:ct");
   assert.equal((await s.db.collection("outbox").find({ kind: "admin_support" }).toArray()).length, 1, "no repite la ficha en 10 minutos");
   // El mensaje por el bot también lleva la ficha
@@ -384,4 +389,83 @@ test("Contactar a soporte sin cuenta: soporte sabe que aún no se registró", as
   await s.say("/start"); await s.say("🆘 Soporte"); await s.tap("sp:ct");
   const card = (await s.db.collection("outbox").find({ kind: "admin_support" }).toArray())[0];
   assert.match(card.text, /Aún no tiene cuenta/); assert.match(card.text, /TG 111/);
+});
+
+test("conversación admin ↔ cliente: el admin escribe (texto y fotos), el cliente responde ahí mismo, y tras cada envío se ofrece cerrar", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  const cid = (await s.db.collection("clients").findOne({ telegram_id: 111 })).id;
+  await s.adminTap(`ap:cm:${cid}`); assert.match(s.last().text, /Conversación abierta con Juan \(@juanvpn\)/);
+  // el menú no se mezcla: un botón del teclado no se le envía al cliente
+  await s.adminSay("🛠 Admin"); assert.match(s.last().text, /Estás en conversación con Juan/);
+  assert.equal((await s.db.collection("messages").find({ direction: "out" }).toArray()).length, 0);
+  await s.adminSay("Hola, ¿sigues con el problema?"); assert.match(s.last().text, /Enviado a Juan/); assert.match(s.last().text, /Terminaste/);
+  // una foto del admin se copia tal cual
+  await s.bot.handleUpdate({ update_id: 9001, message: { message_id: 77, chat: { id: 900001, type: "private" }, from: { id: 900001, first_name: "Carlos" }, photo: [{ file_id: "x" }], caption: "Mira esta config" } });
+  assert.match(s.last().text, /Enviado a Juan/);
+  const sent = []; s.tg.copyMessage = async (...a) => { sent.push(a); };
+  await s.bot.pump();
+  assert.deepEqual(sent[0].slice(0, 3), ["111", 900001, 77], "foto del admin copiada al cliente");
+  assert.ok(s.out.some((o) => o.chat === "111" && /responder aquí mismo/.test(o.text)), "solo el primer mensaje lleva la pista");
+  assert.equal(s.out.filter((o) => o.chat === "111" && /responder aquí mismo/.test(o.text)).length, 1);
+  // el cliente responde con texto libre: le llega a ese admin
+  await s.say("Sí, sigue sin conectar"); 
+  const n = s.out.length; await s.bot.pump();
+  const toAdmin = s.out.slice(n).find((o) => o.chat === "900001");
+  assert.match(toAdmin.text, /💬 Juan: Sí, sigue sin conectar/); assert.ok(toAdmin.rows[0][0].callback_data.startsWith("ap:dm:"), "cada mensaje del cliente se puede borrar");
+  // y una foto del cliente también
+  await s.bot.handleUpdate({ update_id: 9002, message: { message_id: 88, chat: { id: 111, type: "private" }, from: { id: 111, first_name: "Juan", username: "juanvpn", language_code: "es" }, photo: [{ file_id: "y" }] } });
+  await s.bot.pump(); assert.ok(s.out.some((o) => o.copy && o.copy[0] === "900001" && o.copy[2] === 88) || sent.some((a) => a[0] === "900001" && a[2] === 88), "foto del cliente copiada al admin");
+  // cerrar: el admin vuelve a lo normal y el cliente deja de estar en conversación
+  await s.adminSay("/cerrar"); assert.ok(s.out.some((o) => String(o.chat) === "900001" && /cerrada/.test(o.text)));
+  await s.adminSay("/admin"); assert.doesNotMatch(s.last().text, /Estás en conversación/);
+  await s.say("hola?"); assert.match(s.last().text, /entend|menú|menu/i, "sin conversación, el texto libre vuelve a ser 'no entendí'");
+});
+
+test("comunicación con teclados: el admin tiene «Cerrar comunicación con cliente», el cliente «Cancelar comunicación con soporte»; todo queda en el historial y solo el admin borra", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  let k = 1000; const orig = s.tg.sendMessage; s.tg.sendMessage = async (...a) => { await orig(...a); return { message_id: ++k }; };
+  const deleted = []; s.tg.deleteMessage = async (chat, id) => { deleted.push([String(chat), id]); };
+  const cid = (await s.db.collection("clients").findOne({ telegram_id: 111 })).id;
+  const kbOf = (chat) => s.out.filter((o) => String(o.chat) === String(chat) && o.keyboard).pop().keyboard;
+  // Admin abre: su teclado pasa a ser el de la conversación
+  await s.adminTap(`ap:cm:${cid}`);
+  assert.deepEqual(kbOf(900001), [["❌ Cerrar comunicación con cliente"], ["📜 Historial de la conversación"]]);
+  await s.adminSay("Hola Juan"); await s.bot.pump();
+  // El cliente recibe la pista con su teclado + «Cancelar comunicación»
+  assert.equal(kbOf(111)[0][0], "❌ Cancelar comunicación con soporte");
+  await s.say("/start"); assert.equal(s.last().keyboard[0][0], "❌ Cancelar comunicación con soporte", "su menú lo sigue mostrando mientras dure");
+  await s.say("Gracias, ya funciona"); await s.bot.pump();
+  // Historial guardado con los dos lados
+  const conv = (await s.db.collection("conversations").find({ client_id: cid }).toArray())[0];
+  const msgs = await s.db.collection("messages").find({ conversation_id: conv.id }).toArray();
+  assert.deepEqual(msgs.map((m) => [m.direction, m.text]), [["out", "Hola Juan"], ["in", "Gracias, ya funciona"]]);
+  assert.ok(msgs[0].tg_admin && msgs[0].tg_client, "se guardan las copias en Telegram del mensaje del admin");
+  assert.ok(msgs[1].tg_client && msgs[1].tg_admin, "y las del mensaje del cliente");
+  // Ver el historial desde el teclado del admin
+  await s.adminSay("📜 Historial de la conversación");
+  assert.match(s.last().text, /1\. .*🛠 Hola Juan/); assert.match(s.last().text, /2\. .*👤 Gracias, ya funciona/);
+  // El cliente no puede borrar: no hay ruta para él
+  assert.notEqual((await s.call(`/api/bot/admin/messages/${msgs[1].id}/delete`, { method: "POST", body: { by: "111" } })).status, 200);
+  // El admin borra un mensaje concreto (con confirmación): del historial y de los dos chats
+  await s.adminTap(`ap:dm:${msgs[1].id}`); assert.match(s.last().text, /No se puede deshacer/);
+  await s.adminTap(`ap:dmy:${msgs[1].id}`); assert.match(s.last().text, /Mensaje borrado del historial y de 2 chats/);
+  assert.equal(await s.db.collection("messages").findOne({ id: msgs[1].id }), null);
+  assert.ok(deleted.some(([c]) => c === "111") && deleted.some(([c]) => c === "900001"));
+  // El cliente cancela desde su teclado: el admin sale del modo conversación
+  await s.say("❌ Cancelar comunicación con soporte"); assert.match(s.last().text, /Cerraste la comunicación/);
+  assert.notEqual(s.last().keyboard[0][0], "❌ Cancelar comunicación con soporte");
+  await s.bot.pump();
+  assert.ok(s.out.some((o) => String(o.chat) === "900001" && /cerró la comunicación con soporte/.test(o.text)));
+  assert.notDeepEqual(kbOf(900001), [["❌ Cerrar comunicación con cliente"], ["📜 Historial de la conversación"]], "el admin recupera su teclado normal");
+  // Lo conversado sigue guardado y se puede ver desde la ficha
+  await s.adminTap(`ap:hl:${cid}`); assert.match(s.last().text, /1\. .* · cerrada · 1 mensajes/);
+  // Nueva conversación = nuevo registro en el historial
+  await s.adminTap(`ap:cm:${cid}`); await s.adminSay("Una cosa más"); await s.adminSay("❌ Cerrar comunicación con cliente");
+  assert.match(s.last().text, /cerrada .*historial/i);
+  assert.equal((await s.db.collection("conversations").find({ client_id: cid }).toArray()).length, 2);
+  // Borrar toda una conversación (con confirmación)
+  await s.adminTap(`ap:dc:${conv.id}`); assert.match(s.last().text, /TODA/);
+  await s.adminTap(`ap:dcy:${conv.id}`); assert.match(s.last().text, /Conversación borrada: 1 mensajes/);
+  assert.equal(await s.db.collection("conversations").findOne({ id: conv.id }), null);
+  assert.equal((await s.db.collection("messages").find({ conversation_id: conv.id }).toArray()).length, 0);
 });

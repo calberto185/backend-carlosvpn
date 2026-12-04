@@ -91,16 +91,21 @@ async function claim(db, { channel, limit = 20, now = Date.now() }) {
     if (out.length >= lim) break;
     if (d.attempts >= MAX_ATTEMPTS) { await db.collection("outbox").updateOne({ id: d.id, attempts: d.attempts }, { $set: { state: "failed", error: d.error || "demasiados intentos", updatedAt: new Date(now) } }); continue; }
     const r = await db.collection("outbox").updateOne({ id: d.id, state: d.state, attempts: d.attempts }, { $set: { state: "sending", attempts: d.attempts + 1, lease_until: now + LEASE_MS, updatedAt: new Date(now) } });
-    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null });
+    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null, hint: !!d.hint, client_id: d.client_id || null });
   }
   return out;
 }
 
 // ok:true → enviado. ok:false → vuelve a la cola (o falla si es permanente: p. ej. el usuario bloqueó al bot).
-async function ack(db, id, { ok, error = "", permanent = false, now = Date.now() }) {
+// sent = { chat_id, message_id } del mensaje ya entregado en Telegram: en las conversaciones se guarda en el historial
+// (tg_client / tg_admin) para que el admin pueda borrarlo también del chat.
+async function ack(db, id, { ok, error = "", permanent = false, sent = null, now = Date.now() }) {
   const d = await db.collection("outbox").findOne({ id });
   if (!d) throw Object.assign(new Error("No existe ese aviso"), { code: "VALIDATION" });
   if (d.state === "sent") return d;
+  if (ok && sent && d.msg_id && ["client", "admin"].includes(d.side) && Number.isInteger(Number(sent.message_id))) {
+    await db.collection("messages").updateOne({ id: d.msg_id }, { $set: { [`tg_${d.side}`]: { chat_id: String(sent.chat_id || d.to), message_id: Number(sent.message_id) } } });
+  }
   const set = ok ? { state: "sent", sent_at: new Date(now), error: "" } : { state: permanent || d.attempts >= MAX_ATTEMPTS ? "failed" : "pending", error: String(error).slice(0, 300) };
   await db.collection("outbox").updateOne({ id }, { $set: { ...set, lease_until: null, updatedAt: new Date(now) } });
   return db.collection("outbox").findOne({ id });

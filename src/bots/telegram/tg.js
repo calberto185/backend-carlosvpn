@@ -29,6 +29,7 @@ function createTg({ token, fetchImpl = fetch, timeoutMs = 40000 }) {
     },
     answerCallback: (id) => call("answerCallbackQuery", { callback_query_id: id }).catch(() => {}),
     copyMessage: (chat_id, from_chat_id, message_id, caption, rows) => call("copyMessage", { chat_id, from_chat_id, message_id, caption, ...(rows ? { reply_markup: { inline_keyboard: rows } } : {}) }),
+    deleteMessage: (chat_id, message_id) => call("deleteMessage", { chat_id, message_id }),
     clearButtons: (chat_id, message_id) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {}),
   };
 }

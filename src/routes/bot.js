@@ -15,6 +15,7 @@ const notify = require("../notify/service");
 const adminNotify = require("../notify/admin");
 const remna = require("../admin/remna");
 const status = require("../admin/clientStatus");
+const chats = require("../admin/chats");
 const { phase } = require("../lib/lifecycle");
 const QRCode = require("qrcode");
 
@@ -59,7 +60,7 @@ function botRouter({ db, cfg, fetchImpl }) {
   }));
   r.post("/api/bot/outbox/:id/ack", wrap(async (req, res) => {
     const b = req.body || {};
-    const d = await notify.ack(db, req.params.id, { ok: b.ok === true, error: b.error, permanent: b.permanent === true });
+    const d = await notify.ack(db, req.params.id, { ok: b.ok === true, error: b.error, permanent: b.permanent === true, sent: b.sent || null });
     res.json({ id: d.id, state: d.state });
   }));
 
@@ -101,7 +102,8 @@ function botRouter({ db, cfg, fetchImpl }) {
       .sort((a, b) => new Date(b.expires_at) - new Date(a.expires_at))
       .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, phase: phase(cfg, s), plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
     const c = found.client;
-    res.json({ client: { id: c.id, name: c.name, country: c.country || "", lang: c.lang || "", email: c.email || "", phone: c.phone || "", registered: !!c.registered_at, tc: !!c.tc_accepted_at, state: c.state }, subscriptions: subs });
+    const chat_open = !!(await chats.active(db, c.id)); // el bot añade «Cancelar comunicación con soporte» al teclado
+    res.json({ client: { id: c.id, name: c.name, country: c.country || "", lang: c.lang || "", email: c.email || "", phone: c.phone || "", registered: !!c.registered_at, tc: !!c.tc_accepted_at, state: c.state, chat_open }, subscriptions: subs });
   }));
 
   // Todos los países (para el registro: el país del cliente NO depende de su número de teléfono). Los que se venden salen marcados.
@@ -143,13 +145,25 @@ function botRouter({ db, cfg, fetchImpl }) {
     const b = req.body || {};
     const found = await payments.findClient(db, { client: { telegram_id: b.telegram_id } });
     const text = String(b.text || "").trim().slice(0, 1000);
+    const copy_from = media(b.copy_from, b.telegram_id);
+    const own = media(b.tg_msg, b.telegram_id); // el mensaje del cliente en su chat (para poder borrarlo luego)
     if (!found.client) return res.status(404).json({ error: "not_found", message: "Primero crea tu cuenta" });
-    if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    if (!text && !copy_from) return res.status(400).json({ error: "validation", message: "text requerido" });
+    // Conversación abierta con un admin: el mensaje (o la foto/audio) va directo a ese admin.
+    const conv = await chats.active(db, found.client.id);
+    if (!conv && b.only_chat) return res.status(409).json({ error: "no_chat" });
     const since = Date.now() - 3600e3;
     const recent = (await db.collection("messages").find({ client_id: found.client.id, direction: "in" }).toArray()).filter((m) => new Date(m.createdAt).getTime() > since);
-    if (recent.length >= 5) return res.status(429).json({ error: "rate_limited", message: "Demasiados mensajes, inténtalo más tarde" });
-    const msg = { id: crypto.randomUUID(), client_id: found.client.id, direction: "in", channel: "telegram", text, read: false, createdAt: new Date() };
+    if (recent.length >= (conv ? 60 : 5)) return res.status(429).json({ error: "rate_limited", message: "Demasiados mensajes, inténtalo más tarde" });
+    if (!conv && !text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    const msg = { id: crypto.randomUUID(), client_id: found.client.id, conversation_id: conv ? conv.id : null, direction: "in", channel: "telegram", text, media: !!copy_from, read: false,
+      ...(own ? { tg_client: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    if (conv) {
+      await chats.touch(db, found.client.id);
+      const id = await adminNotify.enqueueChatIn(db, cfg, msg, found.client, conv.admin, { copy_from });
+      return res.status(201).json({ id: msg.id, notified: id ? 1 : 0, chat: true });
+    }
     let card = "";
     try { card = status.supportCard(await status.clientStatus(db, cfg, found.client, { fetchImpl }), { title: "📋 Datos del cliente" }); } catch (e) { console.error("[bot] ficha:", e.message); }
     const sent = await adminNotify.enqueueClientMessage(db, cfg, msg, found.client, { card });
@@ -257,6 +271,8 @@ function botRouter({ db, cfg, fetchImpl }) {
   }));
 
   // --- Atención de pagos desde Telegram (solo los ids de ADMIN_TELEGRAM_ID; el bot ya lo verifica y aquí se vuelve a verificar) ---
+  // Mensaje de Telegram a copiar (foto, archivo, audio…): solo del propio chat de quien lo envía.
+  const media = (x, chatId) => (x && Number.isInteger(Number(x.message_id)) && String(x.chat_id) === String(chatId) ? { chat_id: Number(x.chat_id), message_id: Number(x.message_id) } : null);
   const staff = (req, res) => {
     const by = String((req.method === "GET" ? req.query.by : (req.body || {}).by) || "");
     if (!by || !(cfg.adminTelegramIds || []).includes(by)) { res.status(403).json({ error: "forbidden", message: "Ese Telegram no atiende pagos" }); return null; }
@@ -318,15 +334,84 @@ function botRouter({ db, cfg, fetchImpl }) {
   }));
   r.post("/api/bot/admin/clients/:id/message", wrap(async (req, res) => {
     const by = staff(req, res); if (!by) return;
+    const b = req.body || {};
     const c = await clients.getClient(db, req.params.id);
-    const text = String((req.body || {}).text || "").trim().slice(0, 1000);
+    const text = String(b.text || "").trim().slice(0, 1000);
+    const copy_from = media(b.copy_from, b.by); // el admin solo reenvía lo que él mismo mandó al bot
+    const own = media(b.tg_msg, b.by);
     if (!c) return res.status(404).json({ error: "not_found" });
-    if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
+    if (!text && !copy_from) return res.status(400).json({ error: "validation", message: "text requerido" });
     if (!c.telegram_id) return res.status(409).json({ error: "no_telegram", message: "Ese cliente no tiene Telegram" });
-    const msg = { id: crypto.randomUUID(), client_id: c.id, direction: "out", channel: "telegram", text, by, read: true, createdAt: new Date() };
+    const t = await chats.touch(db, c.id, { out: true }); // null = fuera de conversación
+    if (b.in_chat && !t) return res.status(409).json({ error: "chat_closed", message: "La conversación ya está cerrada" });
+    const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: t ? t.conversation.id : null, direction: "out", channel: "telegram", text, media: !!copy_from, by, read: true,
+      ...(own ? { tg_admin: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
-    await adminNotify.enqueueReply(db, cfg, msg, c, text);
-    res.json({ queued: true });
+    await adminNotify.enqueueReply(db, cfg, msg, c, text, { copy_from, hint: !!t && t.before === 0 });
+    res.json({ queued: true, id: msg.id });
+  }));
+  // Abrir conversación con un cliente (por su id o por un mensaje suyo). Devuelve sus últimos mensajes para tener contexto.
+  r.post("/api/bot/admin/chats", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const b = req.body || {};
+    let clientId = String(b.client_id || "");
+    if (!clientId && b.message_id) { const m = await db.collection("messages").findOne({ id: String(b.message_id) }); clientId = m ? m.client_id : ""; }
+    const c = clientId && await clients.getClient(db, clientId);
+    if (!c) return res.status(404).json({ error: "not_found" });
+    if (!c.telegram_id) return res.status(409).json({ error: "no_telegram", message: "Ese cliente no tiene Telegram" });
+    const o = await chats.open(db, c.id, String(b.by));
+    for (const m of await db.collection("messages").find({ client_id: c.id, direction: "in", read: false }).toArray()) await db.collection("messages").updateOne({ id: m.id }, { $set: { read: true, answered: true } });
+    const h = await chats.get(db, o.conversation.id);
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_open", c.id, { via: "telegram", conversation: o.conversation.id });
+    res.json({ client: { id: c.id, name: c.name, telegram_username: c.telegram_username || "" }, conversation_id: o.conversation.id, created: o.created,
+      history: h.messages.slice(-5), taken_from: o.taken_from });
+  }));
+  r.post("/api/bot/admin/chats/close", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const c = await clients.getClient(db, String((req.body || {}).client_id || ""));
+    if (!c) return res.status(404).json({ error: "not_found" });
+    const closed = await chats.close(db, c.id, String(req.body.by));
+    if (closed) await adminNotify.enqueueChatClosed(db, cfg, c);
+    res.json({ closed: !!closed, conversation_id: closed ? closed.id : null, client: { id: c.id, name: c.name } });
+  }));
+  // El cliente cancela la comunicación con soporte desde su teclado.
+  r.post("/api/bot/chats/close", wrap(async (req, res) => {
+    const found = await payments.findClient(db, { client: { telegram_id: (req.body || {}).telegram_id } });
+    if (!found.client) return res.json({ closed: false });
+    const closed = await chats.close(db, found.client.id, "client");
+    if (closed) await adminNotify.enqueueAdminChatClosed(db, cfg, closed.admin, found.client);
+    res.json({ closed: !!closed });
+  }));
+  // Historial (solo admins): conversaciones de un cliente, una conversación con sus mensajes, y borrar.
+  r.get("/api/bot/admin/clients/:id/conversations", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const c = await clients.getClient(db, req.params.id);
+    if (!c) return res.status(404).json({ error: "not_found" });
+    const list = await chats.list(db, c.id);
+    const counts = await Promise.all(list.map(async (x) => (await db.collection("messages").find({ conversation_id: x.id }).toArray()).length));
+    res.json({ client: { id: c.id, name: c.name }, conversations: list.map((x, i) => ({ ...x, count: counts[i] })) });
+  }));
+  r.get("/api/bot/admin/conversations/:id", wrap(async (req, res) => {
+    if (!staff(req, res)) return;
+    const h = await chats.get(db, req.params.id);
+    if (!h) return res.status(404).json({ error: "not_found" });
+    const c = await clients.getClient(db, h.conversation.client_id);
+    res.json({ ...h, client: c ? { id: c.id, name: c.name } : null });
+  }));
+  r.post("/api/bot/admin/conversations/:id/delete", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const out = await chats.removeConversation(db, req.params.id);
+    if (!out) return res.status(404).json({ error: "not_found" });
+    if (out.was_open) { const c = await clients.getClient(db, out.client_id); if (c) await adminNotify.enqueueChatClosed(db, cfg, c); } // estaba abierta: el cliente sale del modo conversación
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_delete", out.client_id, { via: "telegram", conversation: req.params.id, messages: out.count }); // sin el contenido
+    res.json(out);
+  }));
+  r.post("/api/bot/admin/messages/:id/delete", wrap(async (req, res) => {
+    const by = staff(req, res); if (!by) return;
+    const out = await chats.removeMessage(db, req.params.id);
+    if (!out) return res.status(404).json({ error: "not_found" });
+    await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_message_delete", out.client_id, { via: "telegram", conversation: out.conversation_id });
+    res.json(out);
   }));
   r.get("/api/bot/admin/stats", wrap(async (req, res) => {
     if (!staff(req, res)) return;
