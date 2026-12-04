@@ -7,6 +7,7 @@ const auth = require("../src/auth/service");
 const plans = require("../src/admin/plans");
 const ops = require("../src/admin/ops");
 const remna = require("../src/admin/remna");
+const clients = require("../src/admin/clients");
 const countries = require("../src/admin/countries");
 const methods = require("../src/payments/methods");
 const rolesSvc = require("../src/auth/roles");
@@ -309,4 +310,21 @@ test("flujo de compra guiado: pasos numerados, sin callejón sin salida si no ha
   // país donde no vendemos: explica y ofrece salidas
   await s.tap("m:buy2"); await s.say("ru");
   assert.match(s.last().text, /no tenemos métodos de pago disponibles/); assert.deepEqual(s.buttons(), ["m:buy2", "m:help", "m:menu"]);
+});
+
+test("registro con un correo que ya tiene otro cliente: el bot pide otro (o seguir sin correo), vuelve al resumen y el admin recibe aviso", async (t) => {
+  const s = await boot(t, {}, { register: false, admins: [900001] });
+  await clients.createClient(s.db, { name: "Juan (panel)", email: "juan@test.com" }, "admin");
+  await s.say("/start"); await s.say("📝 Crear cuenta"); await s.tap("rg:name"); await s.tap("rg:cy:PE");
+  await s.say("juan@test.com"); await s.say("⏭ Omitir"); assert.match(s.last().text, /Revisa tus datos/);
+  await s.tap("rg:ok");
+  assert.match(s.last().text, /ya está registrado en otra cuenta/); assert.ok(s.buttons().includes("rg:skip:email"));
+  assert.equal(await s.db.collection("clients").findOne({ telegram_id: 111 }), null, "no se creó nada todavía");
+  const notice = (await s.db.collection("outbox").find({ kind: "admin_duplicate" }).toArray())[0];
+  assert.equal(notice.to, "900001"); assert.match(notice.text, /juan@test\.com/); assert.match(notice.text, /Telegram ID 111/); assert.match(notice.text, /Juan \(panel\)/);
+  await s.say("juan.nuevo@test.com"); assert.match(s.last().text, /Revisa tus datos/, "con otro correo vuelve directo al resumen");
+  assert.match(s.last().text, /juan\.nuevo@test\.com/);
+  await s.tap("rg:ok");
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  assert.equal(c.email, "juan.nuevo@test.com"); assert.ok(c.registered_at);
 });
