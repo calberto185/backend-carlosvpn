@@ -64,12 +64,14 @@ async function enqueueStaleSummary(db, cfg, { now = Date.now() } = {}) {
 }
 
 // Mensaje de un cliente al administrador (con botón para responder desde Telegram).
-async function enqueueClientMessage(db, cfg, msg, client, { now = Date.now() } = {}) {
+// card = ficha del cliente (plan, estado, consumo…) para que soporte sepa con quién habla sin preguntar.
+async function enqueueClientMessage(db, cfg, msg, client, { now = Date.now(), card = "" } = {}) {
   const ids = cfg.adminTelegramIds || [];
   const who = [client.name, client.telegram_username ? `@${client.telegram_username}` : "", client.telegram_id ? `TG ${client.telegram_id}` : "", client.country].filter(Boolean).join(" · ");
   const out = [];
   for (const admin of ids) {
-    const id = await put(db, base(`adm|msg|${msg.id}|${admin}`, admin, `✉️ Mensaje de ${who}\n\n${msg.text}`.slice(0, 3900), { kind: "admin_message", actions: [{ text: "↩️ Responder", data: `ap:m:${msg.id}` }], copy_from: null }, now));
+    const body = `✉️ Mensaje de ${who}\n\n${msg.text}${card ? `\n\n— — —\n${card}` : ""}`;
+    const id = await put(db, base(`adm|msg|${msg.id}|${admin}`, admin, body.slice(0, 3900), { kind: "admin_message", actions: [{ text: "↩️ Responder", data: `ap:m:${msg.id}` }, { text: "👤 Ficha", data: `ap:cv:${client.id}` }], copy_from: null }, now));
     if (id) out.push(id);
   }
   return out;
@@ -99,4 +101,18 @@ async function enqueueDuplicateContact(db, cfg, { field, value, telegram_id, tel
   return out;
 }
 
-module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, STALE_MIN };
+// El cliente pulsó «Contactar a soporte»: la ficha llega ANTES de que escriba. Una por cliente cada 10 minutos.
+const SUPPORT_WINDOW_MS = 10 * 60e3;
+async function enqueueSupportCard(db, cfg, { who, client_id = null, text }, { now = Date.now() } = {}) {
+  const ids = cfg.adminTelegramIds || [];
+  const slot = Math.floor(now / SUPPORT_WINDOW_MS);
+  const out = [];
+  for (const admin of ids) {
+    const actions = client_id ? [{ text: "👤 Ficha", data: `ap:cv:${client_id}` }] : [];
+    const id = await put(db, base(`adm|sup|${who}|${slot}|${admin}`, admin, text.slice(0, 3900), { kind: "admin_support", actions, copy_from: null, client_id }, now));
+    if (id) out.push(id);
+  }
+  return out;
+}
+
+module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, SUPPORT_WINDOW_MS, STALE_MIN };

@@ -389,5 +389,5 @@ async function deleteAccounts(db, cfg, sub, { fetchImpl } = {}) {
 }
 
 module.exports = {
-  liveSubscriptions, deleteAccounts,
+  liveSubscriptions, deleteAccounts, liveUser, resolveRwUser,
   syncExpiry, PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };
