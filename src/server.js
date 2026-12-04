@@ -14,6 +14,7 @@ async function main() {
   await client.connect();
   const db = client.db(cfg.mongoDb);
   await db.collection("subscriptions").createIndex({ sub_token: 1 }, { unique: true, partialFilterExpression: { sub_token: { $type: "string" } } });
+  await db.collection("subscriptions").createIndex({ old_tokens: 1 }); // enlaces anteriores (regenerados)
   await db.collection("panels").createIndex({ id: 1 }, { unique: true });
   await db.collection("subscriptions").createIndex({ id: 1 }, { unique: true });
   await db.collection("users").createIndex({ email: 1 }, { unique: true });

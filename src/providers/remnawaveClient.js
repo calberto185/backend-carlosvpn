@@ -69,6 +69,14 @@ function createRwClient({ baseUrl, token, caddyKey, fetchImpl = fetch, timeoutMs
     nodes: () => request("GET", "/api/nodes"),
     nodeAction: (uuid, action) => request("POST", `/api/nodes/${enc(uuid)}/actions/${action}`),
     hosts: () => request("GET", "/api/hosts"),
+    // PATCH: `uuid` + los campos a cambiar (tags, remark, xrayJsonTemplateUuid, isHidden, excludeFromSubscriptionTypes…).
+    updateHost: (body) => request("PATCH", "/api/hosts", body),
+    cloneHost: (uuid) => request("POST", "/api/hosts/actions/clone", { cloneFromUuid: uuid }),
+    reorderHosts: (hosts) => request("POST", "/api/hosts/actions/reorder", { hosts }),
+    // --- Plantillas de suscripción: { templates: [...], total } ---
+    templates: () => request("GET", "/api/subscription-templates"),
+    createTemplate: (name, templateType) => request("POST", "/api/subscription-templates", { name, templateType }),
+    updateTemplate: (body) => request("PATCH", "/api/subscription-templates", body),
     squads: () => request("GET", "/api/internal-squads"),
   };
 }

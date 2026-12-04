@@ -1,4 +1,5 @@
 // Envío de correo por SMTP (nodemailer). Si SMTP no está configurado, los correos quedan en cola (y caducan a las 36 h).
+const QRCode = require("qrcode");
 const svc = require("./service");
 
 const smtpReady = (cfg) => !!(cfg.smtp && cfg.smtp.host && cfg.smtp.from);
@@ -15,7 +16,10 @@ async function dispatchEmail(db, cfg, { transport } = {}) {
   let sent = 0, failed = 0;
   for (const it of items) {
     try {
-      await tr.sendMail({ from: cfg.smtp.from, to: it.to, subject: it.subject, text: it.text });
+      const mail = { from: cfg.smtp.from, to: it.to, subject: it.subject, text: it.text };
+      // Acceso del cliente: versión HTML con el QR del enlace incrustado.
+      if (it.html && it.url) Object.assign(mail, { html: it.html, attachments: [{ filename: "qr.png", content: await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), cid: "qr" }] });
+      await tr.sendMail(mail);
       await svc.ack(db, it.id, { ok: true }); sent++;
     } catch (e) {
       const permanent = e && e.responseCode >= 500 && e.responseCode < 600; // 5xx: dirección rechazada; no se reintenta

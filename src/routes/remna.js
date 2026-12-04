@@ -6,6 +6,8 @@ const ops = require("../admin/ops");
 const { makeGuard } = require("../auth/middleware");
 const { audit } = require("../lib/audit");
 const clients = require("../admin/clients");
+const access = require("../admin/access");
+const autoPool = require("../admin/autoPool");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const NODE_ACTIONS = ["enable", "disable", "restart"];
@@ -47,6 +49,23 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     res.json({ ok: true });
   }));
 
+  // ⚡ Auto (Happ/INCY): estado, pool de hosts y aplicar (plantilla + host Auto) en un panel.
+  r.get("/api/remna/auto", requirePerm("remnawave", "view"), guarded(async (req, res) => {
+    res.json(await autoPool.status(db, cfg, panelOf(req), opts));
+  }));
+  r.post("/api/remna/auto/pool", requirePerm("remnawave", "update"), guarded(async (req, res) => {
+    const b = req.body || {}; const panel = panelOf(req);
+    const out = await autoPool.setPool(db, cfg, panel, String(b.host || ""), !!b.on, opts);
+    await audit(db, req, b.on ? "auto_pool_add" : "auto_pool_remove", String(b.host || ""), { panel });
+    res.json(out);
+  }));
+  r.post("/api/remna/auto/apply", requirePerm("remnawave", "update"), guarded(async (req, res) => {
+    const panel = panelOf(req);
+    const out = await autoPool.apply(db, cfg, panel, opts);
+    await audit(db, req, "auto_apply", panel, { steps: out.steps });
+    res.json(out);
+  }));
+
   // Alta de cliente a partir de un plan: crea el usuario en cada panel del plan y la suscripción.
   r.post("/api/subscriptions/provision", requirePerm("subscriptions", "create"), guarded(async (req, res) => {
     const b = req.body || {};
@@ -68,6 +87,27 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     const panel_sync = await remna.revokeAccounts(db, cfg, s, opts);
     await audit(db, req, "subscription_revoke", s.id, { panel_sync });
     res.json({ panel_sync });
+  }));
+  // Acceso del cliente: enlace, QR y mensaje con los pasos, más los canales por los que se puede enviar.
+  r.get("/api/subscriptions/:id/access", requirePerm("subscriptions", "view"), guarded(async (req, res) => {
+    const s = await sub(req, res); if (!s) return;
+    await audit(db, req, "subscription_view_link", s.id);
+    res.json(await access.accessInfo(db, cfg, s.id, { lang: req.query.lang }));
+  }));
+  // Regenerar el enlace (p. ej. si se filtró): nuevo enlace público y nuevas credenciales en cada panel.
+  r.post("/api/subscriptions/:id/regenerate", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
+    const s = await sub(req, res); if (!s) return;
+    const out = await access.regenerate(db, cfg, s.id, opts);
+    await audit(db, req, "subscription_regenerate", s.id, { panel_sync: out.panel_sync });
+    res.json({ subscription: ops.presentSubscription(out.subscription, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }), panel_sync: out.panel_sync });
+  }));
+  // Enviar el acceso al cliente: telegram | email (se encola) | whatsapp (devuelve wa.me con el mensaje listo).
+  r.post("/api/subscriptions/:id/send", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
+    const s = await sub(req, res); if (!s) return;
+    const b = req.body || {};
+    const out = await access.sendAccess(db, cfg, s.id, { channel: b.channel, lang: b.lang });
+    await audit(db, req, "subscription_send_access", s.id, { channel: out.channel, lang: out.lang });
+    res.json(out);
   }));
   r.get("/api/subscriptions/:id/hwid", requirePerm("subscriptions", "view"), guarded(async (req, res) => {
     const s = await sub(req, res); if (!s) return;
