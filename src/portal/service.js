@@ -1,18 +1,23 @@
 // Área de clientes (mivpn): acceso con usuario y contraseña, separado del panel de administración.
-//  - La contraseña se crea o cambia SOLO con un enlace de un solo uso que da el bot de Telegram (30 min).
-//  - Se entra con el correo, el @usuario de Telegram o el ID de Telegram + la contraseña.
-//  - Desde un dispositivo nuevo, además, un código de 6 dígitos que llega por el bot (10 min, 5 intentos).
+//  - La contraseña la crea el cliente con un enlace de un solo uso (bot: 30 min; enviado por el admin: 24 h),
+//    o el admin le da una clave temporal que el cliente DEBE cambiar al entrar (must_change).
+//  - Se entra con el correo, el teléfono (+…), el @usuario de Telegram o el ID de Telegram + la contraseña.
+//  - Desde un dispositivo nuevo, además, un código de 6 dígitos: por el bot de Telegram o, si no tiene Telegram, por correo
+//    (10 min, 5 intentos). Sin Telegram ni correo no hay segundo paso (solo contraseña).
 //  - 5 contraseñas fallidas seguidas bloquean el acceso 15 minutos. Todo intento queda en la bitácora.
 //  - Sesiones opacas (en la base solo su hash): caducan a las 2 h sin uso y a los 7 días como máximo.
 const crypto = require("crypto");
 const { hashPassword, verifyPassword, verifyDummy, MIN_PASSWORD } = require("../lib/password");
 const { emit } = require("../lib/events");
+const { smtpReady } = require("../notify/email");
+const msgs = require("./messages");
 
 const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
 const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const rand = (n = 32) => crypto.randomBytes(n).toString("base64url");
 
 const SETUP_TTL_MS = 30 * 60e3;
+const ADMIN_LINK_TTL_MS = 24 * 3600e3; // enlace enviado por el admin (correo / WhatsApp pueden leerse tarde)
 const CODE_TTL_MS = 10 * 60e3;
 const CODE_ATTEMPTS = 5;
 const CODE_RESEND_MS = 60e3;
@@ -24,14 +29,23 @@ const DEVICE_TTL_MS = 90 * 24 * 3600e3;
 const MAX_DEVICES = 10;
 const MAX_PASSWORD = 200;
 
-// Claves con las que el cliente puede entrar (en minúsculas).
+// Claves con las que el cliente puede entrar (en minúsculas). El teléfono va con "+" para no confundirse con un ID de Telegram.
+const phoneKey = (w) => { const d = String(w || "").replace(/\D/g, ""); return d.length >= 7 && d.length <= 15 ? `+${d}` : ""; };
 function loginKeys(c) {
-  return [c.email && String(c.email).toLowerCase(), c.telegram_username && String(c.telegram_username).replace(/^@/, "").toLowerCase(), c.telegram_id && String(c.telegram_id)].filter(Boolean);
+  return [c.email && String(c.email).toLowerCase(), phoneKey(c.whatsapp || c.phone), c.telegram_username && String(c.telegram_username).replace(/^@/, "").toLowerCase(), c.telegram_id && String(c.telegram_id)].filter(Boolean);
 }
 const keyOf = (login) => {
   const s = String(login || "").trim().toLowerCase();
-  return s.includes("@") && s.indexOf("@") > 0 ? s : s.replace(/^@/, "");
+  if (s.includes("@") && s.indexOf("@") > 0) return s;
+  if (s.startsWith("+")) return phoneKey(s);
+  return s.replace(/^@/, "");
 };
+// Mantiene al día las claves de acceso cuando cambian el correo, el teléfono o el @usuario del cliente.
+async function syncKeys(db, c) {
+  if (!c || !c.portal || !c.portal.password_hash) return;
+  const keys = loginKeys(c);
+  if (JSON.stringify(keys) !== JSON.stringify(c.portal_keys || [])) await db.collection("clients").updateOne({ id: c.id }, { $set: { portal_keys: keys } });
+}
 
 function checkPassword(pw) {
   if (typeof pw !== "string" || pw.length < MIN_PASSWORD) throw err(`La contraseña debe tener al menos ${MIN_PASSWORD} caracteres`);
@@ -40,12 +54,12 @@ function checkPassword(pw) {
 }
 
 // ---- Enlace para crear / cambiar la contraseña (lo pide el bot) ----
-async function createSetupLink(db, client, { now = Date.now() } = {}) {
-  if (!client.telegram_id) throw err("El cliente no tiene Telegram");
+async function createSetupLink(db, client, { now = Date.now(), ttlMs = SETUP_TTL_MS } = {}) {
+  if (!loginKeys(client).length) throw err("El cliente no tiene correo, teléfono ni Telegram con los que entrar");
   const token = rand(32);
   await db.collection("portal_tokens").deleteMany({ client_id: client.id }); // solo vale el último enlace
-  await db.collection("portal_tokens").insertOne({ hash: sha256(token), client_id: client.id, purpose: "setup", expires_at: new Date(now + SETUP_TTL_MS), createdAt: new Date(now) });
-  return { token, expires_at: new Date(now + SETUP_TTL_MS) };
+  await db.collection("portal_tokens").insertOne({ hash: sha256(token), client_id: client.id, purpose: "setup", expires_at: new Date(now + ttlMs), createdAt: new Date(now) });
+  return { token, expires_at: new Date(now + ttlMs) };
 }
 async function setupInfo(db, token, { now = Date.now() } = {}) {
   const t = typeof token === "string" && token.length >= 20 && token.length <= 100 ? await db.collection("portal_tokens").findOne({ hash: sha256(token) }) : null;
@@ -60,11 +74,49 @@ async function completeSetup(db, token, password, { now = Date.now() } = {}) {
   checkPassword(password);
   const c = info.client;
   await db.collection("portal_tokens").deleteMany({ client_id: c.id });
-  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [] };
+  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false };
   await db.collection("clients").updateOne({ id: c.id }, { $set: { portal, portal_keys: loginKeys(c) } });
   await db.collection("portal_sessions").deleteMany({ client_id: c.id });
   return { client: c, logins: loginKeys(c) };
 }
+
+// ---- Acceso creado por el admin ----
+// Clave temporal legible (sin 0/O, 1/l/I): 3 grupos de 4, ~71 bits. El cliente debe cambiarla al entrar.
+const ALPHA = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function genPassword() {
+  for (;;) {
+    const p = Array.from({ length: 3 }, () => Array.from({ length: 4 }, () => ALPHA[crypto.randomInt(ALPHA.length)]).join("")).join("-");
+    if (/[a-z]/.test(p) && /[A-Z]/.test(p) && /\d/.test(p)) return p;
+  }
+}
+// Fija una clave elegida o generada por el admin. Cierra sesiones, olvida dispositivos y anula enlaces pendientes.
+async function adminSetPassword(db, c, password, { now = Date.now() } = {}) {
+  if (!loginKeys(c).length) throw err("El cliente no tiene correo, teléfono ni Telegram con los que entrar");
+  checkPassword(password);
+  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: true, by_admin: true };
+  await db.collection("clients").updateOne({ id: c.id }, { $set: { portal, portal_keys: loginKeys(c) } });
+  await db.collection("portal_sessions").deleteMany({ client_id: c.id });
+  await db.collection("portal_tokens").deleteMany({ client_id: c.id });
+  c.portal = portal; c.portal_keys = loginKeys(c);
+  return c;
+}
+// Quita el acceso web: borra la clave, las sesiones y los enlaces (el cliente puede volver a pedirlo en el bot).
+async function disable(db, c) {
+  await db.collection("clients").updateOne({ id: c.id }, { $set: { portal: null, portal_keys: [] } });
+  await db.collection("portal_sessions").deleteMany({ client_id: c.id });
+  await db.collection("portal_tokens").deleteMany({ client_id: c.id });
+}
+// Estado del acceso web para el panel (nunca el hash).
+function summary(c, now = Date.now()) {
+  const p = (c && c.portal) || null;
+  return {
+    enabled: !!(p && p.password_hash), set_at: (p && p.set_at) || null, must_change: !!(p && p.must_change), by_admin: !!(p && p.by_admin),
+    locked_until: p && p.locked_until && new Date(p.locked_until).getTime() > now ? p.locked_until : null,
+    devices: ((p && p.devices) || []).map((d) => ({ id: d.id, label: d.label, created_at: d.created_at, last_used: d.last_used })),
+    logins: loginKeys(c || {}),
+  };
+}
+const unlock = (db, c) => setPortal(db, c, { failed: 0, locked_until: null });
 
 // ---- Inicio de sesión ----
 async function findByLogin(db, login) {
@@ -109,17 +161,28 @@ function trustedDevice(c, deviceToken, now = Date.now()) {
   return ((c.portal && c.portal.devices) || []).find((d) => d.hash === h && now - new Date(d.created_at).getTime() < DEVICE_TTL_MS) || null;
 }
 
-// Paso 2 (dispositivo nuevo): código por Telegram. No se manda más de uno por minuto.
+// Por dónde llega el código de un dispositivo nuevo: Telegram, si no correo (con SMTP), si no ninguno.
+function codeChannel(cfg, c) {
+  if (c.telegram_id) return { channel: "telegram", to: String(c.telegram_id) };
+  if (c.email && smtpReady(cfg)) return { channel: "email", to: String(c.email) };
+  return null;
+}
+// Paso 2 (dispositivo nuevo): código por Telegram o correo. No se manda más de uno por minuto.
 async function createChallenge(db, cfg, c, { ip = "", ua = "", now = Date.now() } = {}) {
+  const via = codeChannel(cfg, c);
+  if (!via) throw err("Sin canal para el código", "NO_CHANNEL");
   const recent = (await db.collection("portal_challenges").find({ client_id: c.id }).toArray()).filter((x) => now - new Date(x.createdAt).getTime() < CODE_RESEND_MS);
-  if (recent.length) return { id: recent[0].id, resent: false };
+  if (recent.length) return { id: recent[0].id, resent: false, channel: via.channel };
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
   const id = rand(18);
   await db.collection("portal_challenges").insertOne({ id, client_id: c.id, code_hash: sha256(`${id}:${code}`), attempts: 0, expires_at: new Date(now + CODE_TTL_MS), ip, ua: String(ua).slice(0, 200), createdAt: new Date(now) });
-  await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `pcode|${id}`, kind: "portal_code", k: 0, channel: "telegram", to: String(c.telegram_id), lang: c.lang || cfg.defaultLocale,
-    subject: "", text: code, meta: { device: deviceLabel(ua), challenge: id }, sub_id: null, client_id: c.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
-  emit("outbox", { channel: "telegram" });
-  return { id, resent: true };
+  const lang = c.lang || cfg.defaultLocale;
+  // Telegram: el bot arma el texto en su idioma (text = solo el código). Correo: el texto completo va aquí.
+  const mail = via.channel === "email" ? msgs.codeEmail(cfg, lang, { code, device: deviceLabel(ua) }) : { subject: "", text: code };
+  await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `pcode|${id}`, kind: "portal_code", k: 0, channel: via.channel, to: via.to, lang,
+    subject: mail.subject, text: mail.text, meta: { device: deviceLabel(ua), challenge: id }, sub_id: null, client_id: c.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
+  emit("outbox", { channel: via.channel });
+  return { id, resent: true, channel: via.channel };
 }
 // Comprueba el código. Si es correcto, el dispositivo queda de confianza 90 días y se borra el código de la cola.
 async function verifyChallenge(db, id, code, { ua = "", now = Date.now() } = {}) {
@@ -135,11 +198,15 @@ async function verifyChallenge(db, id, code, { ua = "", now = Date.now() } = {})
   for (const o of await db.collection("outbox").find({ key: `pcode|${id}` }).toArray()) await db.collection("outbox").updateOne({ id: o.id }, { $set: { text: "" } }); // el código no queda guardado
   const c = await db.collection("clients").findOne({ id: ch.client_id });
   if (!c || !c.portal) throw err("expired", "CODE_EXPIRED");
+  return { client: c, ...(await trustDevice(db, c, { ua, now })) };
+}
+// Recuerda este navegador 90 días (cookie con un secreto; en la base solo su hash).
+async function trustDevice(db, c, { ua = "", now = Date.now() } = {}) {
   const device = rand(32);
   const entry = { hash: sha256(device), id: rand(9), label: deviceLabel(ua), created_at: new Date(now), last_used: new Date(now) };
-  const devices = [...(c.portal.devices || []).filter((d) => now - new Date(d.created_at).getTime() < DEVICE_TTL_MS), entry].slice(-MAX_DEVICES);
+  const devices = [...((c.portal && c.portal.devices) || []).filter((d) => now - new Date(d.created_at).getTime() < DEVICE_TTL_MS), entry].slice(-MAX_DEVICES);
   await setPortal(db, c, { devices });
-  return { client: c, device, device_id: entry.id };
+  return { device, device_id: entry.id };
 }
 
 // Nombre legible del dispositivo a partir del navegador (para el aviso y la lista de dispositivos).
@@ -178,11 +245,11 @@ async function changePassword(db, c, current, next) {
   if (!(typeof current === "string" && current.length <= MAX_PASSWORD && await verifyPassword(current, c.portal.password_hash))) throw err("La contraseña actual no es correcta", "INVALID");
   checkPassword(next);
   if (current === next) throw err("La contraseña nueva debe ser distinta");
-  await setPortal(db, c, { password_hash: await hashPassword(next), set_at: new Date() });
+  await setPortal(db, c, { password_hash: await hashPassword(next), set_at: new Date(), must_change: false, by_admin: false });
 }
 
 module.exports = {
-  loginKeys, createSetupLink, setupInfo, completeSetup, checkCredentials, trustedDevice, createChallenge, verifyChallenge,
+  loginKeys, keyOf, phoneKey, trustDevice, rand, syncKeys, genPassword, adminSetPassword, disable, summary, unlock, codeChannel, checkPassword, createSetupLink, setupInfo, completeSetup, checkCredentials, trustedDevice, createChallenge, verifyChallenge,
   createSession, clientFromSession, revoke, revokeAll, changePassword, deviceLabel, setPortal, sha256,
-  SETUP_TTL_MS, CODE_TTL_MS, SESSION_IDLE_MS, SESSION_MAX_MS, DEVICE_TTL_MS, MAX_FAILS, LOCK_MS,
+  SETUP_TTL_MS, ADMIN_LINK_TTL_MS, CODE_TTL_MS, SESSION_IDLE_MS, SESSION_MAX_MS, DEVICE_TTL_MS, MAX_FAILS, LOCK_MS,
 };

@@ -22,10 +22,15 @@ function createTg({ token, fetchImpl = fetch, timeoutMs = 40000 }) {
     // rows = botones en el mensaje (inline). keyboard = teclado fijo bajo el chat (filas de textos o de {text, request_contact}). removeKeyboard lo quita.
     sendMessage: (chat_id, text, { rows, keyboard, removeKeyboard, disablePreview = true } = {}) => call("sendMessage", { chat_id, text: String(text).slice(0, 4000), disable_web_page_preview: disablePreview,
       ...(rows ? { reply_markup: { inline_keyboard: rows } } : keyboard ? { reply_markup: { keyboard: keyboard.map((r) => r.map((b) => (typeof b === "string" ? { text: b } : b))), resize_keyboard: true, is_persistent: true } } : removeKeyboard ? { reply_markup: { remove_keyboard: true } } : {}) }),
-    sendPhoto: async (chat_id, buffer, caption, rows) => {
-      const f = new FormData(); f.append("chat_id", String(chat_id)); f.append("photo", new Blob([buffer], { type: "image/png" }), "qr.png"); if (caption) f.append("caption", String(caption).slice(0, 1000)); if (rows) f.append("reply_markup", JSON.stringify({ inline_keyboard: rows }));
+    sendPhoto: async (chat_id, buffer, caption, rows, { type = "image/png", name = "qr.png" } = {}) => {
+      const f = new FormData(); f.append("chat_id", String(chat_id)); f.append("photo", new Blob([buffer], { type }), name); if (caption) f.append("caption", String(caption).slice(0, 1000)); if (rows) f.append("reply_markup", JSON.stringify({ inline_keyboard: rows }));
       let res; try { res = await fetchImpl(`https://api.telegram.org/bot${token}/sendPhoto`, { method: "POST", body: f, signal: AbortSignal.timeout(timeoutMs) }); } catch { throw new TgError("Telegram sendPhoto: sin conexión"); }
       const j = await res.json().catch(() => null); if (!j || !j.ok) throw new TgError(`Telegram sendPhoto ${(j && j.error_code) || res.status}`); return j.result;
+    },
+    sendDocument: async (chat_id, buffer, caption, rows, { type = "application/pdf", name = "archivo.pdf" } = {}) => {
+      const f = new FormData(); f.append("chat_id", String(chat_id)); f.append("document", new Blob([buffer], { type }), name); if (caption) f.append("caption", String(caption).slice(0, 1000)); if (rows) f.append("reply_markup", JSON.stringify({ inline_keyboard: rows }));
+      let res; try { res = await fetchImpl(`https://api.telegram.org/bot${token}/sendDocument`, { method: "POST", body: f, signal: AbortSignal.timeout(timeoutMs) }); } catch { throw new TgError("Telegram sendDocument: sin conexión"); }
+      const j = await res.json().catch(() => null); if (!j || !j.ok) throw new TgError(`Telegram sendDocument ${(j && j.error_code) || res.status}`); return j.result;
     },
     answerCallback: (id) => call("answerCallbackQuery", { callback_query_id: id }).catch(() => {}),
     copyMessage: (chat_id, from_chat_id, message_id, caption, rows) => call("copyMessage", { chat_id, from_chat_id, message_id, caption, ...(rows ? { reply_markup: { inline_keyboard: rows } } : {}) }),

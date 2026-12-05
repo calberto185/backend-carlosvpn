@@ -21,25 +21,43 @@ async function put(db, doc) {
 }
 const base = (key, to, text, extra, now) => ({ id: crypto.randomUUID(), key, kind: "admin", k: 0, channel: "telegram", to: String(to), lang: "es", subject: "", text, sub_id: null, client_id: null, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
 
-async function enqueuePaymentReported(db, cfg, p, { now = Date.now() } = {}) {
+// Pago por atender: a quienes atienden por Telegram (con la captura o el comprobante y los botones Confirmar / Rechazar),
+// y además por correo (ADMIN_EMAIL, con el comprobante adjunto) y WhatsApp (ADMIN_WHATSAPP). again = cambió el comprobante.
+async function enqueuePaymentReported(db, cfg, p, { now = Date.now(), again = false } = {}) {
   const ids = cfg.adminTelegramIds || [];
-  if (!ids.length) return [];
+  const SRC = { web: "🌐 Web", telegram: "✈️ Telegram", whatsapp: "🟢 WhatsApp" };
   const lines = [
-    "🆕 Pago por atender",
+    again ? "🔁 Comprobante actualizado" : "🆕 Pago por atender",
+    SRC[p.source] ? `${SRC[p.source]}` : "",
     `👤 ${await whoIs(db, p)}`,
     `📦 Plan: ${p.plan_id} · ${MODES[p.renew_mode || "new"] || p.renew_mode}`,
     `💰 ${money(p)}`,
     `💳 ${(p.method_snapshot && p.method_snapshot.names && (p.method_snapshot.names.es || Object.values(p.method_snapshot.names)[0])) || p.method_id}`,
     p.reference ? `🧾 Ref: ${p.reference}` : "",
     p.evidence_url ? `🔗 ${p.evidence_url}` : "",
+    p.evidence_file ? `📎 Comprobante: ${p.evidence_file.mime === "application/pdf" ? "PDF" : "imagen"}` : "",
     `🆔 ${p.id}`,
   ].filter(Boolean).join("\n");
+  const tag = again ? `again${now}` : "reported";
   const out = [];
   for (const admin of ids) {
-    const id = await put(db, base(`adm|${p.id}|${admin}|reported`, admin, lines.slice(0, 1000), {
+    const id = await put(db, base(`adm|${p.id}|${admin}|${tag}`, admin, lines.slice(0, 1000), {
       kind: "admin_payment", actions: [{ text: "✅ Confirmar", data: `ap:c:${p.id}` }, { text: "❌ Rechazar", data: `ap:r:${p.id}` }],
-      copy_from: p.evidence_msg || null,
+      copy_from: p.evidence_file ? null : p.evidence_msg || null, file: p.evidence_file ? p.id : null,
     }, now));
+    if (id) out.push(id);
+  }
+  const link = `${cfg.panelUrl || ""}/payments`;
+  const textOut = `${lines}\n\nRevisar y confirmar: ${link}`;
+  const subject = `${again ? "Comprobante actualizado" : "Pago por atender"}: ${p.plan_id} · ${money(p)}`;
+  if ((cfg.adminEmails || []).length && cfg.smtp && cfg.smtp.host && cfg.smtp.from) {
+    for (const to of cfg.adminEmails) {
+      const id = await put(db, base(`adm|${p.id}|${to}|${tag}`, to, textOut, { kind: "admin_payment", channel: "email", subject, attach: p.evidence_file ? p.id : null }, now));
+      if (id) out.push(id);
+    }
+  }
+  for (const to of cfg.adminWhatsapp || []) {
+    const id = await put(db, base(`adm|${p.id}|${to}|${tag}`, to, textOut.slice(0, 1500), { kind: "admin_payment", channel: "whatsapp" }, now));
     if (id) out.push(id);
   }
   return out;
@@ -136,6 +154,15 @@ async function enqueuePortalNotice(db, cfg, client, kind, meta = {}, { now = Dat
   return put(db, doc);
 }
 
+// Cliente nuevo que se registró solo desde la web (correo confirmado).
+async function enqueueWebSignup(db, cfg, client, { now = Date.now() } = {}) {
+  const ids = cfg.adminTelegramIds || [];
+  const text = ["🆕 Nuevo cliente registrado en la web", `👤 ${client.name}`, `✉️ ${client.email}`, `🌍 ${client.country || "—"} · ${client.lang || "—"}`].join("\n");
+  const out = [];
+  for (const to of ids) { const id = await put(db, base(`websignup|${client.id}|${to}`, to, text, { client_id: client.id, actions: [{ text: "💬 Escribirle", data: `ap:cm:${client.id}` }] }, now)); if (id) out.push(id); }
+  return out;
+}
+
 // El cliente pulsó «Contactar a soporte»: la ficha llega ANTES de que escriba. Una por cliente cada 10 minutos.
 const SUPPORT_WINDOW_MS = 10 * 60e3;
 async function enqueueSupportCard(db, cfg, { who, client_id = null, text }, { now = Date.now() } = {}) {
@@ -150,4 +177,4 @@ async function enqueueSupportCard(db, cfg, { who, client_id = null, text }, { no
   return out;
 }
 
-module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, enqueuePortalNotice, SUPPORT_WINDOW_MS, STALE_MIN };
+module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, enqueuePortalNotice, enqueueWebSignup, SUPPORT_WINDOW_MS, STALE_MIN };

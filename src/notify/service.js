@@ -6,6 +6,7 @@ const { DAY, graceMs } = require("../lib/lifecycle");
 const { normalize } = require("../i18n");
 const { render, renderOrder } = require("./templates");
 
+const SECRET_KINDS = new Set(["portal_access", "portal_code"]);
 const MAX_ATTEMPTS = 5, LEASE_MS = 5 * 60e3, STALE_SEND_MS = 36 * 3600e3, CHANNELS = ["telegram", "whatsapp", "email"];
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -82,17 +83,19 @@ async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } =
 }
 
 // Un bot (o el envío de correo) reclama avisos de su canal. Reclamo atómico con arrendamiento: si no confirma, se reintenta.
-async function claim(db, { channel, limit = 20, now = Date.now() }) {
+// kinds: solo esos tipos (p. ej. el envío de WhatsApp al admin reclama solo sus avisos).
+async function claim(db, { channel, limit = 20, kinds = null, now = Date.now() }) {
   if (!CHANNELS.includes(channel)) throw Object.assign(new Error(`channel debe ser: ${CHANNELS.join(" | ")}`), { code: "VALIDATION" });
   const lim = Math.max(1, Math.min(Number(limit) || 20, 100));
   const rows = [...await db.collection("outbox").find({ channel, state: "pending" }).sort({ createdAt: 1 }).limit(lim).toArray(),
-    ...(await db.collection("outbox").find({ channel, state: "sending" }).limit(lim).toArray()).filter((d) => d.lease_until && d.lease_until < now)];
+    ...(await db.collection("outbox").find({ channel, state: "sending" }).limit(lim).toArray()).filter((d) => d.lease_until && d.lease_until < now)]
+    .filter((d) => !kinds || kinds.includes(d.kind));
   const out = [];
   for (const d of rows) {
     if (out.length >= lim) break;
     if (d.attempts >= MAX_ATTEMPTS) { await db.collection("outbox").updateOne({ id: d.id, attempts: d.attempts }, { $set: { state: "failed", error: d.error || "demasiados intentos", updatedAt: new Date(now) } }); continue; }
     const r = await db.collection("outbox").updateOne({ id: d.id, state: d.state, attempts: d.attempts }, { $set: { state: "sending", attempts: d.attempts + 1, lease_until: now + LEASE_MS, updatedAt: new Date(now) } });
-    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null, hint: !!d.hint, client_id: d.client_id || null, del: d.del || null, meta: d.meta || null });
+    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null, hint: !!d.hint, client_id: d.client_id || null, del: d.del || null, meta: d.meta || null, file: d.file || null, attach: d.attach || null });
   }
   return out;
 }
@@ -108,6 +111,8 @@ async function ack(db, id, { ok, error = "", permanent = false, sent = null, now
     await db.collection("messages").updateOne({ id: d.msg_id }, { $set: { [`tg_${d.side}`]: { chat_id: String(sent.chat_id || d.to), message_id: Number(sent.message_id) } } });
   }
   const set = ok ? { state: "sent", sent_at: new Date(now), error: "" } : { state: permanent || d.attempts >= MAX_ATTEMPTS ? "failed" : "pending", error: String(error).slice(0, 300) };
+  // Claves y códigos no se quedan en la cola: se borran en cuanto se entregan (o fallan del todo).
+  if (SECRET_KINDS.has(d.kind) && set.state !== "pending") Object.assign(set, { text: "", html: "" });
   await db.collection("outbox").updateOne({ id }, { $set: { ...set, lease_until: null, updatedAt: new Date(now) } });
   return db.collection("outbox").findOne({ id });
 }

@@ -13,6 +13,8 @@ const { paymentsRouter } = require("./routes/payments");
 const { settingsRouter } = require("./routes/settings");
 const { messagesRouter } = require("./routes/messages");
 const { portalRouter } = require("./routes/portal");
+const { portalAdminRouter } = require("./routes/portalAdmin");
+const { shopRouter } = require("./routes/shop");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -34,11 +36,14 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(settingsRouter({ db, cfg }));
     app.use(messagesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(portalRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(portalAdminRouter({ db, cfg }));
+    app.use(shopRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
     if (e && e.code === "GATEWAY") return res.status(502).json({ error: "gateway", message: e.message });
     if (e && e.type === "entity.parse.failed") return res.status(400).json({ error: "bad_json" });
+    if (e && e.type === "entity.too.large") return res.status(413).json({ error: "too_large" });
     console.error("[api] error:", e && e.message);
     res.status(500).json({ error: "internal" });
   });

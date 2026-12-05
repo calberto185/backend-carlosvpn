@@ -19,6 +19,7 @@ const PING_MS = 30e3;          // latido: un socket que no responde se cierra
 const RECHECK_MS = 60e3;       // se revalida la sesión y el permiso (cierre de sesión, rol cambiado)
 const MAX_PER_USER = 10;
 const USER_TYPES = new Set(["message", "conversation"]);
+const CLIENT_TYPES = new Set(["message", "conversation", "payment"]);
 
 function readCookie(header, name) {
   for (const part of String(header || "").split(";")) {
@@ -61,7 +62,7 @@ function attachRealtime(server, { db, cfg }) {
     const token = readCookie(req.headers.cookie, COOKIE);
     const user = token && await userFromToken(db, token);
     if (!user) return null;
-    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view") };
+    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view"), canPayments: await roleCan(db, user.role, "payments", "view") };
   }
 
   server.on("upgrade", async (req, socket, head) => {
@@ -91,7 +92,8 @@ function attachRealtime(server, { db, cfg }) {
       if (ws.readyState !== ws.OPEN) continue;
       const w = ws.who;
       const ok = w.kind === "service" ? ev.type === "outbox"
-        : w.kind === "client" ? USER_TYPES.has(ev.type) && ev.client_id === w.client_id // el cliente solo se entera de lo suyo
+        : w.kind === "client" ? CLIENT_TYPES.has(ev.type) && ev.client_id === w.client_id // el cliente solo se entera de lo suyo
+        : ev.type === "payment" ? w.canPayments
         : USER_TYPES.has(ev.type) && w.canMessages;
       if (ok) ws.send(data);
     }
@@ -109,7 +111,7 @@ function attachRealtime(server, { db, cfg }) {
       try {
         const user = await userFromToken(db, w.token);
         if (!user) { ws.close(4001, "session"); continue; }
-        w.canMessages = await roleCan(db, user.role, "messages", "view");
+        w.canMessages = await roleCan(db, user.role, "messages", "view"); w.canPayments = await roleCan(db, user.role, "payments", "view");
       } catch { /* se reintenta en la próxima vuelta */ }
     }
   }, RECHECK_MS);

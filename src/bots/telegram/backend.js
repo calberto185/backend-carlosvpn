@@ -9,6 +9,12 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     if (!res.ok) throw new ApiError(res.status, j);
     return j;
   }
+  // Archivo con su tipo (comprobantes de pago subidos desde la web).
+  async function file(path) {
+    const res = await fetchImpl(base + path, { headers: { "x-service-key": serviceKey }, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new ApiError(res.status, null);
+    return { buf: Buffer.from(await res.arrayBuffer()), type: String(res.headers.get("content-type") || "").split(";")[0] };
+  }
   async function bin(path) {
     const res = await fetchImpl(base + path, { headers: { "x-service-key": serviceKey }, signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new ApiError(res.status, null);
@@ -49,6 +55,7 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     adminConfirm: (id, by) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/confirm`, { by }),
     adminReject: (id, by, reason) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/reject`, { by, reason }),
     claim: (channel, limit = 20) => req("POST", "/api/bot/outbox/claim", { channel, limit }),
+    paymentProof: (id) => file(`/api/bot/payments/${encodeURIComponent(id)}/proof`),
     ack: (id, b) => req("POST", `/api/bot/outbox/${encodeURIComponent(id)}/ack`, b),
   };
 }

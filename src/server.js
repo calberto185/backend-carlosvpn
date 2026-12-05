@@ -40,12 +40,18 @@ async function main() {
   await seedRoles(db); // crea admin/manager/support si faltan y añade pantallas nuevas sin tocar lo editado
   const app = createApp({ repo: createRepo(db), providers: createRegistry(), cfg, db });
   startRunner(db, cfg);
+  require("./notify/email").startEmailPump(db, cfg, require("./lib/events").bus); // correos al instante
+  require("./notify/whatsapp").startWhatsappAdminPump(db, cfg, require("./lib/events").bus); // WhatsApp al admin (CallMeBot), si está configurado
   await db.collection("conversations").createIndex({ client_id: 1, open: 1 });
   await db.collection("messages").createIndex({ client_id: 1, createdAt: -1 });
   await db.collection("messages").createIndex({ conversation_id: 1 });
   // Área de clientes: sesiones, enlaces y códigos caducan solos (TTL de MongoDB).
   await db.collection("clients").createIndex({ portal_keys: 1 });
   await db.collection("portal_sessions").createIndex({ token_hash: 1 }, { unique: true });
+  await db.collection("portal_signups").createIndex({ id: 1 });
+  await db.collection("payment_files").createIndex({ payment_id: 1, createdAt: -1 });
+  await db.collection("portal_signups").createIndex({ email: 1 });
+  await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_tokens").createIndex({ hash: 1 }, { unique: true });
   await db.collection("portal_tokens").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });

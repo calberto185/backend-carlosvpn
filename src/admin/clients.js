@@ -87,6 +87,8 @@ async function updateClient(db, id, patch) {
   const v = clean(patch, { partial: true });
   await assertUnique(db, v, id);
   await db.collection("clients").updateOne({ id }, { $set: { ...v, updatedAt: new Date() } });
+  const c = await db.collection("clients").findOne({ id });
+  await require("../portal/service").syncKeys(db, c); // correo / teléfono / @usuario nuevos → nuevas formas de entrar a la web
   return db.collection("clients").findOne({ id });
 }
 
@@ -124,6 +126,7 @@ async function linkSubscription(db, clientId, subId) {
   await db.collection("clients").updateOne({ id: clientId }, { $set: { updatedAt: new Date() } });
 }
 
-const present = ({ _id, ...c }) => c;
+// Lo que ve el panel: nunca el hash de la contraseña web ni las claves de acceso; solo el estado.
+const present = ({ _id, portal, portal_keys, ...c }) => ({ ...c, portal_status: { enabled: !!(portal && portal.password_hash), must_change: !!(portal && portal.must_change), set_at: (portal && portal.set_at) || null } });
 
 module.exports = { STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present };

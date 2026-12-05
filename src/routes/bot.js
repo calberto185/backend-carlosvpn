@@ -2,6 +2,8 @@
 // Se autentica con la clave de servicio (cabecera X-Service-Key = BOT_API_KEY), no con sesión de usuario.
 // Sin BOT_API_KEY configurada (mín. 32 caracteres) estas rutas no existen.
 const crypto = require("crypto");
+const catalog = require("../payments/catalog");
+const proof = require("../payments/proof");
 const express = require("express");
 const plans = require("../admin/plans");
 const countries = require("../admin/countries");
@@ -35,25 +37,9 @@ function botRouter({ db, cfg, fetchImpl }) {
   });
   const langOf = (req) => normalize(req.query.lang || (req.body && req.body.lang)) || cfg.defaultLocale;
 
-  const methodView = (m, lang) => ({
-    id: m.id, type: m.type, automatic: methods.isGateway(m.type), name: payments.pick(m.names, lang), instructions: payments.pick(m.instructions, lang),
-    details: m.details || {},
-  });
-  // Lo que ve un bot de una orden. El enlace de suscripción solo aparece cuando ya se entregó.
-  const orderView = async (p, lang) => {
-    const out = {
-      id: p.id, state: p.state, state_effective: payments.effectiveState(p), fulfillment: p.fulfillment, amount: p.amount, currency: p.currency, plan_id: p.plan_id,
-      method: { id: p.method_id, type: p.method_type, name: payments.pick(p.method_snapshot.names, lang), instructions: payments.pick(p.method_snapshot.instructions, lang), details: p.method_snapshot.details },
-      automatic: methods.isGateway(p.method_type), payment_url: p.gateway ? p.gateway.url : null, expires_at: p.expires_at, reference: p.reference || "",
-      reject_reason: p.reject_reason || "", subscription_url: null, subscription_id: p.subscription_id || null,
-      renew_mode: p.renew_mode || (p.subscription_id ? "keep" : "new"), replaces_subscription_id: p.replaces_subscription_id || null, carryover_days: p.carryover_days || 0,
-    };
-    if (p.fulfillment === "done" && p.subscription_id) {
-      const s = await ops.getSubscriptionById(db, p.subscription_id);
-      if (s) out.subscription_url = `${cfg.publicBaseUrl}/s/${s.sub_token}`;
-    }
-    return out;
-  };
+  // Vistas compartidas con la tienda y el área de clientes (payments/catalog).
+  const methodView = (m, lang) => catalog.methodView(m, lang);
+  const orderView = (p, lang) => catalog.orderView(db, cfg, p, lang);
 
   // Avisos pendientes para un canal: el bot los reclama, los envía y confirma. Si no confirma, se reintentan solos.
   r.post("/api/bot/outbox/claim", wrap(async (req, res) => {
@@ -70,18 +56,7 @@ function botRouter({ db, cfg, fetchImpl }) {
   // Países donde se puede vender de verdad (activos, visibles y con algún método de pago aplicable). Los que el admin configuró
   // a propósito (precio o método propio del país) salen primero; el resto se alcanza escribiendo el código.
   r.get("/api/bot/countries", wrap(async (_req, res) => {
-    const list = (await countries.listCountries(db, { activeOnly: true })).filter((c) => c.visible !== false);
-    const ms = (await methods.listMethods(db)).filter((m) => m.active && m.visible !== false && methods.gatewayReady(cfg, m.type));
-    const ps = (await plans.listPlans(db, { activeOnly: true })).filter((p) => p.visible);
-    const out = [];
-    for (const c of list) {
-      const mine = ms.filter((m) => methods.appliesTo(m, c.code));
-      if (!mine.length || !ps.some((p) => plans.priceFor(p, c.code).amount > 0)) continue;
-      const special = mine.some((m) => (m.countries || []).includes(c.code)) || ps.some((p) => (p.country_prices || []).some((x) => x.country === c.code));
-      out.push({ code: c.code, name: c.name, native: c.native, currency: c.currency, special });
-    }
-    out.sort((a, b) => Number(b.special) - Number(a.special));
-    res.json({ countries: out });
+    res.json({ countries: await catalog.sellableCountries(db, cfg) });
   }));
 
   // Enlace de una suscripción del propio cliente (se verifica que el telegram_id/whatsapp/email sea de su dueño).
@@ -236,20 +211,16 @@ function botRouter({ db, cfg, fetchImpl }) {
   r.get("/api/bot/catalog", wrap(async (req, res) => {
     const country = String(req.query.country || "").toUpperCase();
     if (!countries.CODE_RE.test(country)) return res.status(400).json({ error: "validation", message: "country debe ser un código de 2 letras" });
-    const c = await countries.getCountry(db, country);
-    if (!c || !c.active) return res.status(404).json({ error: "country_unavailable" });
-    const lang = langOf(req);
-    const list = (await plans.listPlans(db, { activeOnly: true })).filter((p) => p.visible);
-    const out = list.map((p) => {
-      const price = plans.priceFor(p, country);
-      let price_usd = null; try { price_usd = payments.usdPrice(p, country); } catch { /* sin precio USD */ }
-      return {
-        id: p.id, name: payments.pick(p.names, lang), description: payments.pick(p.descriptions, lang), features: (p.features && (p.features[lang] || p.features.en || p.features.es)) || [],
-        duration_days: p.duration_days, hwid_limit: p.hwid_limit, traffic: p.traffic, main: !!p.main, price, price_usd,
-      };
-    }).filter((p) => p.price.amount > 0);
-    const ms = (await methods.methodsFor(db, cfg, country)).map((m) => methodView(m, lang));
-    res.json({ country: { code: c.code, name: c.name, currency: c.currency }, plans: out, methods: ms });
+    const out = await catalog.catalogFor(db, cfg, country, langOf(req));
+    if (!out) return res.status(404).json({ error: "country_unavailable" });
+    res.json(out);
+  }));
+
+  // Comprobante subido desde la web (imagen o PDF): el bot lo reenvía a quien atiende los pagos.
+  r.get("/api/bot/payments/:id/proof", wrap(async (req, res) => {
+    const f = await proof.latest(db, req.params.id);
+    if (!f) return res.status(404).json({ error: "not_found" });
+    proof.send(res, f, `comprobante-${req.params.id.slice(0, 8)}`);
   }));
 
   r.post("/api/bot/orders", wrap(async (req, res) => {
