@@ -1,0 +1,52 @@
+// Panel → acceso web de un cliente: /api/clients/:id/portal*. Permiso "clients" (ver / editar).
+const express = require("express");
+const pa = require("../admin/portalAccess");
+const { makeGuard } = require("../auth/middleware");
+const { audit } = require("../lib/audit");
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+
+function portalAdminRouter({ db, cfg }) {
+  const r = express.Router();
+  const requirePerm = makeGuard(db);
+  const fail = (res, e) => {
+    if (e.code === "NOT_FOUND") return res.status(404).json({ error: e.message });
+    if (e.code === "VALIDATION") return res.status(400).json({ error: e.message });
+    throw e;
+  };
+
+  r.get("/api/clients/:id/portal", requirePerm("clients", "view"), wrap(async (req, res) => {
+    try { res.json(await pa.info(db, cfg, req.params.id)); } catch (e) { fail(res, e); }
+  }));
+  // Crear / renovar el acceso y enviarlo. La respuesta trae la clave una sola vez.
+  r.post("/api/clients/:id/portal", requirePerm("clients", "update"), wrap(async (req, res) => {
+    const b = req.body || {};
+    let out;
+    try { out = await pa.grant(db, cfg, req.params.id, { mode: b.mode, password: typeof b.password === "string" ? b.password : "", channels: b.channels, lang: b.lang }); }
+    catch (e) { return fail(res, e); }
+    await audit(db, req, out.mode === "password" ? "portal_admin_password" : "portal_admin_link", req.params.id, { channels: Object.keys(out.sent), custom: !!b.password });
+    res.set("Cache-Control", "no-store");
+    res.status(201).json(out);
+  }));
+  r.get("/api/clients/:id/portal/deliveries", requirePerm("clients", "view"), wrap(async (req, res) => {
+    res.json({ deliveries: await pa.deliveries(db, req.params.id, String(req.query.ids || "").split(",").filter(Boolean).slice(0, 10)) });
+  }));
+  r.post("/api/clients/:id/portal/logout-all", requirePerm("clients", "update"), wrap(async (req, res) => {
+    try { await pa.revokeSessions(db, cfg, req.params.id); } catch (e) { return fail(res, e); }
+    await audit(db, req, "portal_admin_logout_all", req.params.id);
+    res.json({ ok: true });
+  }));
+  r.post("/api/clients/:id/portal/unlock", requirePerm("clients", "update"), wrap(async (req, res) => {
+    try { await pa.unlock(db, cfg, req.params.id); } catch (e) { return fail(res, e); }
+    await audit(db, req, "portal_admin_unlock", req.params.id);
+    res.json({ ok: true });
+  }));
+  r.delete("/api/clients/:id/portal", requirePerm("clients", "update"), wrap(async (req, res) => {
+    try { await pa.disable(db, cfg, req.params.id); } catch (e) { return fail(res, e); }
+    await audit(db, req, "portal_admin_disable", req.params.id);
+    res.json({ ok: true });
+  }));
+  return r;
+}
+
+module.exports = { portalAdminRouter };

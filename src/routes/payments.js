@@ -5,6 +5,7 @@ const { audit } = require("../lib/audit");
 const countries = require("../admin/countries");
 const methods = require("../payments/methods");
 const payments = require("../payments/service");
+const proof = require("../payments/proof");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
@@ -68,6 +69,13 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
     const p = await payments.getPayment(db, req.params.id);
     if (!p) return res.status(404).json({ error: "not_found" });
     res.json({ payment: (await withClient([payments.present(p)]))[0] });
+  }));
+  // Comprobante (imagen o PDF) que el cliente subió desde la web.
+  r.get("/api/payments/:id/proof", requirePerm("payments", "view"), wrap(async (req, res) => {
+    const f = await proof.latest(db, req.params.id);
+    if (!f) return res.status(404).json({ error: "not_found" });
+    await audit(db, req, "payment_proof_view", req.params.id);
+    proof.send(res, f, `comprobante-${req.params.id.slice(0, 8)}`);
   }));
   // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
   r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {

@@ -5,6 +5,10 @@ const crypto = require("crypto");
 const express = require("express");
 const QRCode = require("qrcode");
 const portal = require("../portal/service");
+const signup = require("../portal/signup");
+const catalog = require("../payments/catalog");
+const proof = require("../payments/proof");
+const payments = require("../payments/service");
 const status = require("../admin/clientStatus");
 const chats = require("../admin/chats");
 const settings = require("../admin/settings");
@@ -19,6 +23,7 @@ const SESSION = "cvpn_portal";
 const DEVICE = "cvpn_pdev";
 const CSRF = "carlosvpn-portal";
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const MUST_CHANGE_OK = new Set(["GET /api/portal/me", "PATCH /api/portal/me", "POST /api/portal/password", "POST /api/portal/logout-all"]);
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
 function readCookie(req, name) {
@@ -33,6 +38,7 @@ const sameOrigin = (req) => {
   if (!o) return true;
   try { return new URL(o).host === String(req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim(); } catch { return false; }
 };
+const maskEmail = (e) => { const [u, d] = String(e || "").split("@"); return d ? `${mask(u)}@${d}` : mask(e); };
 const mask = (s) => { const x = String(s || ""); return x.length <= 3 ? `${x[0] || ""}***` : `${x.slice(0, 2)}***${x.slice(-1)}`; };
 
 function portalRouter({ db, cfg, fetchImpl }) {
@@ -57,6 +63,8 @@ function portalRouter({ db, cfg, fetchImpl }) {
       const s = await portal.clientFromSession(db, readCookie(req, SESSION));
       if (!s) { res.set("Set-Cookie", cookie(SESSION, "", 0)); return res.status(401).json({ error: "unauthorized" }); }
       req.client = s.client; req.portalSession = s.session;
+      // Clave temporal del admin: hasta cambiarla solo se puede ver la cuenta, cambiar la clave y salir.
+      if (s.client.portal.must_change && !MUST_CHANGE_OK.has(`${req.method} ${req.path}`)) return res.status(403).json({ error: "must_change_password" });
       next();
     } catch (e) { next(e); }
   };
@@ -70,7 +78,45 @@ function portalRouter({ db, cfg, fetchImpl }) {
   // Datos públicos para la pantalla de entrada (marca y enlaces del bot/soporte). Nada del cliente.
   r.get("/api/portal/info", wrap(async (_req, res) => {
     const eff = settings.effective(cfg, await settings.getGeneral(db));
-    res.json({ brand: settings.brandFor(eff.subTitle || cfg.brandName, "en") || cfg.brandName, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "" });
+    res.json({ brand: settings.brandFor(eff.subTitle || cfg.brandName, "en") || cfg.brandName, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "",
+      signup: { email: signup.enabled(cfg), telegram: !!cfg.botUrl } });
+  }));
+  r.get("/api/portal/countries", wrap(async (_req, res) => {
+    res.set("Cache-Control", "public, max-age=3600");
+    res.json({ countries: (await db.collection("countries").find({}).toArray()).map((c) => ({ code: c.code, name: c.name, native: c.native || "" })).sort((a, b) => a.name.localeCompare(b.name)) });
+  }));
+
+  // ---- Registro desde la web: la cuenta se crea solo al confirmar el correo con el código ----
+  const signupAllow = createRateLimiter({ perMinute: 5 }); // además, un correo por dirección por minuto
+  r.post("/api/portal/signup", wrap(async (req, res) => {
+    if (!ipAllow(`ip:${req.ip}`) || !signupAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
+    let out;
+    try { out = await signup.start(db, cfg, req.body, { ip: req.ip }); }
+    catch (e) {
+      if (e.code === "NO_CHANNEL") return res.status(503).json({ error: "signup_unavailable" });
+      if (e.code === "VALIDATION") return res.status(400).json({ error: "invalid", field: ["name", "email", "country"].includes(e.message) ? e.message : "password", message: e.message });
+      throw e;
+    }
+    res.json({ signup: out.id, sent_to: out.sent_to, ttl_s: Math.round(signup.TTL_MS / 1000) });
+  }));
+  r.post("/api/portal/signup/verify", wrap(async (req, res) => {
+    if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
+    const b = req.body || {};
+    let out;
+    try { out = await signup.verify(db, cfg, b.signup, b.code, { ua: req.get("user-agent") }); }
+    catch (e) {
+      if (e.code === "BAD_CODE") return res.status(401).json({ error: "bad_code", left: e.left });
+      if (e.code === "CODE_EXPIRED") return res.status(410).json({ error: "code_expired" });
+      if (e.code === "BLOCKED") return res.status(403).json({ error: "blocked" });
+      if (e.code === "NO_ACCOUNT") return res.status(404).json({ error: "no_account" });
+      throw e;
+    }
+    const s = await startSession(req, out.client, out.device_id);
+    await log(req, out.created ? "portal_signup" : "portal_password_set", out.client.id, { via: "email" });
+    if (out.created) await adminNotify.enqueueWebSignup(db, cfg, out.client);
+    else await adminNotify.enqueuePortalNotice(db, cfg, out.client, "portal_password", { device: portal.deviceLabel(req.get("user-agent")) });
+    res.set("Set-Cookie", [cookie(SESSION, s.token, s.max_age), cookie(DEVICE, out.device, Math.round(portal.DEVICE_TTL_MS / 1000))]);
+    res.json({ ok: true, created: out.created });
   }));
 
   // ---- Crear o cambiar la contraseña con el enlace del bot ----
@@ -118,8 +164,17 @@ function portalRouter({ db, cfg, fetchImpl }) {
       res.set("Set-Cookie", cookie(SESSION, s.token, s.max_age));
       return res.json({ ok: true });
     }
+    // Sin Telegram ni correo para el código: entra solo con la contraseña (sin recordar el dispositivo).
+    if (!portal.codeChannel(cfg, c)) {
+      const s = await startSession(req, c, null);
+      await log(req, "portal_login", c.id, { device: portal.deviceLabel(req.get("user-agent")), second_factor: "none" });
+      await adminNotify.enqueuePortalNotice(db, cfg, c, "portal_login", { device: portal.deviceLabel(req.get("user-agent")) });
+      res.set("Set-Cookie", cookie(SESSION, s.token, s.max_age));
+      return res.json({ ok: true });
+    }
     const ch = await portal.createChallenge(db, cfg, c, { ip: req.ip, ua: req.get("user-agent") });
-    res.json({ challenge: ch.id, sent_to: c.telegram_username ? `@${mask(c.telegram_username)}` : "Telegram", ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
+    const sent_to = ch.channel === "email" ? maskEmail(c.email) : c.telegram_username ? `@${mask(c.telegram_username)}` : "Telegram";
+    res.json({ challenge: ch.id, channel: ch.channel, sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
   }));
   r.post("/api/portal/verify", wrap(async (req, res) => {
     if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
@@ -158,6 +213,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
       client: { name: c.name, email: c.email || "", telegram_username: c.telegram_username || "", country: c.country || "", lang: normalize(c.lang) || cfg.defaultLocale },
       logins: portal.loginKeys(c),
       password_set_at: c.portal.set_at,
+      must_change: !!c.portal.must_change,
       devices: (c.portal.devices || []).map((d) => ({ id: d.id, label: d.label, created_at: d.created_at, last_used: d.last_used, current: d.id === req.portalSession.device_id })),
       brand: st.subTitle || cfg.brandName, support_url: st.supportUrl || "", bot_url: cfg.botUrl || "",
       session: { idle_minutes: Math.round(portal.SESSION_IDLE_MS / 60e3) },
@@ -236,6 +292,57 @@ function portalRouter({ db, cfg, fetchImpl }) {
     }
     res.status(201).json({ id: msg.id, open: !!conv });
   }));
+  // ---- Compra: el cliente elige el plan en la tienda (vpnshop) y paga aquí, con su cuenta ----
+  const orderAllow = createRateLimiter({ perMinute: 10 });
+  const langOfClient = (req) => normalize(req.query.lang) || normalize(req.client.lang) || cfg.defaultLocale;
+  const myOrder = async (req, res) => {
+    const p = await payments.getPayment(db, req.params.id);
+    if (!p || p.client_id !== req.client.id) { res.status(404).json({ error: "not_found" }); return null; }
+    return p;
+  };
+  r.get("/api/portal/shop/catalog", auth, wrap(async (req, res) => {
+    const out = await catalog.catalogFor(db, cfg, req.query.country, langOfClient(req), { details: false });
+    if (!out) return res.status(404).json({ error: "country_unavailable" });
+    res.json(out);
+  }));
+  r.post("/api/portal/orders", auth, wrap(async (req, res) => {
+    const c = req.client, b = req.body || {};
+    if (!orderAllow(`c:${c.id}`)) return res.status(429).json({ error: "rate_limited" });
+    const mode = ["new", "keep", "replace"].includes(b.renew_mode) ? b.renew_mode : "new";
+    // La misma compra abierta en los últimos 30 min (doble clic, volver atrás): se reutiliza en vez de crear otra.
+    const dup = (await payments.listPayments(db, { client_id: c.id, limit: 20 })).find((x) => ["pending", "verifying"].includes(x.state_effective) && x.plan_id === b.plan_id && x.method_id === b.method_id
+      && (x.renew_mode || "new") === mode && (x.subscription_id || x.replaces_subscription_id || null) === (mode === "new" ? null : b.subscription_id || null) && Date.now() - new Date(x.createdAt).getTime() < 30 * 60e3);
+    if (dup) return res.json({ order: await catalog.orderView(db, cfg, dup, langOfClient(req)), reused: true });
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: c.id, renew_mode: mode, subscription_id: mode === "new" ? undefined : b.subscription_id, lang: langOfClient(req) }, { source: "web", fetchImpl });
+    await log(req, "payment_create", p.id, { plan: p.plan_id, method: p.method_id });
+    res.status(201).json({ order: await catalog.orderView(db, cfg, p, langOfClient(req)) });
+  }));
+  r.get("/api/portal/orders/:id", auth, wrap(async (req, res) => {
+    const p = await myOrder(req, res); if (!p) return;
+    res.json({ order: await catalog.orderView(db, cfg, p, langOfClient(req)) });
+  }));
+  // Comprobante: el archivo va en el cuerpo tal cual (imagen JPG/PNG/WEBP o PDF, máx. 5 MB); la referencia, en ?reference=.
+  r.post("/api/portal/orders/:id/proof", auth, express.raw({ type: () => true, limit: proof.MAX_BYTES + 1024 }), wrap(async (req, res) => {
+    const p = await myOrder(req, res); if (!p) return;
+    if (!orderAllow(`c:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    if (!["pending", "verifying"].includes(payments.effectiveState(p))) return res.status(409).json({ error: "order_closed" });
+    let file;
+    try { file = await proof.save(db, p, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), { by: "cliente" }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
+    const out = p.state === "verifying"
+      // Ya estaba en revisión (cambió el archivo): se actualiza y se vuelve a avisar.
+      ? await (async () => { await db.collection("payments").updateOne({ id: p.id }, { $set: { evidence_file: file, updatedAt: new Date() } }); const x = await payments.getPayment(db, p.id); await adminNotify.enqueuePaymentReported(db, cfg, x, { again: true }).catch((e) => console.error("[notify]", e.message)); emit("payment", { payment_id: x.id, client_id: x.client_id, action: "reported" }); return x; })()
+      : await payments.reportPayment(db, p.id, { reference: String(req.query.reference || "").slice(0, 200), evidence_file: file }, { clientId: req.client.id, cfg });
+    await log(req, "payment_report", p.id, { file: file.mime, size: file.size });
+    res.json({ order: await catalog.orderView(db, cfg, out, langOfClient(req)) });
+  }));
+  r.get("/api/portal/orders/:id/proof", auth, wrap(async (req, res) => {
+    const p = await myOrder(req, res); if (!p) return;
+    const f = await proof.latest(db, p.id);
+    if (!f) return res.status(404).json({ error: "not_found" });
+    proof.send(res, f, `comprobante-${p.id.slice(0, 8)}`);
+  }));
+
   return r;
 }
 

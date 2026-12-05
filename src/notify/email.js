@@ -1,6 +1,7 @@
 // Envío de correo por SMTP (nodemailer). Si SMTP no está configurado, los correos quedan en cola (y caducan a las 36 h).
 const QRCode = require("qrcode");
 const svc = require("./service");
+const proof = require("../payments/proof");
 
 const smtpReady = (cfg) => !!(cfg.smtp && cfg.smtp.host && cfg.smtp.from);
 function makeTransport(cfg) {
@@ -18,7 +19,10 @@ async function dispatchEmail(db, cfg, { transport } = {}) {
     try {
       const mail = { from: cfg.smtp.from, to: it.to, subject: it.subject, text: it.text };
       // Acceso del cliente: versión HTML con el QR del enlace incrustado.
-      if (it.html && it.url) Object.assign(mail, { html: it.html, attachments: [{ filename: "qr.png", content: await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), cid: "qr" }] });
+      if (it.html) Object.assign(mail, { html: it.html });
+      if (it.html && it.url && it.html.includes("cid:qr")) mail.attachments = [{ filename: "qr.png", content: await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), cid: "qr" }];
+      // Aviso al admin: el comprobante del cliente adjunto.
+      if (it.attach) { const f = await proof.latest(db, it.attach); if (f) mail.attachments = [{ filename: `comprobante-${String(it.attach).slice(0, 8)}.${f.ext}`, content: f.data, contentType: f.mime }]; }
       await tr.sendMail(mail);
       await svc.ack(db, it.id, { ok: true }); sent++;
     } catch (e) {
@@ -29,4 +33,22 @@ async function dispatchEmail(db, cfg, { transport } = {}) {
   return { skipped: false, sent, failed };
 }
 
-module.exports = { dispatchEmail, smtpReady };
+// Correo en tiempo real: en cuanto algo entra en la cola de correo se envía (sin esperar al ciclo periódico).
+// Agrupa los avisos de un mismo instante y nunca corre dos envíos a la vez.
+function startEmailPump(db, cfg, bus, { delayMs = 1500 } = {}) {
+  if (!smtpReady(cfg)) return () => {};
+  let timer = null, busy = false, again = false;
+  const run = async () => {
+    timer = null;
+    if (busy) { again = true; return; }
+    busy = true;
+    try { await dispatchEmail(db, cfg); } catch (e) { console.error("[correo]", e.message); }
+    finally { busy = false; if (again) { again = false; schedule(); } }
+  };
+  const schedule = () => { if (!timer) { timer = setTimeout(run, delayMs); timer.unref && timer.unref(); } };
+  const onEvent = (ev) => { if (ev.type === "outbox" && ev.channel === "email") schedule(); };
+  bus.on("event", onEvent);
+  return () => { bus.off("event", onEvent); if (timer) clearTimeout(timer); };
+}
+
+module.exports = { dispatchEmail, smtpReady, startEmailPump };

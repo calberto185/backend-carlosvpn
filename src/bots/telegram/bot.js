@@ -148,6 +148,7 @@ function createBot({ tg, api, cfg }) {
     s.country = r.country;
     await menu(chat, s, from, t(s.lang, "regDone"));
     if (after === "buy") return startBuy(chat, s, from);
+    if (after === "web") return webAccess(chat, s, from);
   }
 
   // ---- Pantallas del cliente ----
@@ -567,6 +568,13 @@ function createBot({ tg, api, cfg }) {
       if (/^\/pendientes\b/.test(text)) return adminList(chat, from);
       if (/^\/admin\b/.test(text)) return adminMenu(chat, s, from);
     }
+    // Viene del portal web («Regístrate con Telegram»): si ya está registrado, su enlace para crear la clave; si no, primero el registro.
+    if (/^\/start\s+web\b/.test(text)) {
+      const p = await profile(s, from);
+      if (!p.registered) { s.afterReg = "web"; return startReg(chat, s, from); }
+      await menu(chat, s, from);
+      return webAccess(chat, s, from);
+    }
     if (/^\/(start|menu)\b/.test(text)) return menu(chat, s, from);
     if (/^\/lang\b/.test(text)) return langScreen(chat, s);
     const key = labelMap.get(text);
@@ -656,7 +664,16 @@ function createBot({ tg, api, cfg }) {
         } else if (String(it.kind || "").startsWith("admin")) {
           const rows = (it.actions || []).length ? [(it.actions).map((a) => btn(a.text, a.data))] : undefined;
           let done = false;
-          if (it.copy_from) { try { out = ref(it.to, await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows)); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
+          // Comprobante subido desde la web: se envía la imagen o el PDF con el aviso como pie y los botones.
+          if (it.file) {
+            try {
+              const f = await api.paymentProof(it.file);
+              const name = `comprobante-${String(it.file).slice(0, 8)}.${f.type === "application/pdf" ? "pdf" : f.type.split("/")[1] || "jpg"}`;
+              out = ref(it.to, f.type === "application/pdf" ? await tg.sendDocument(it.to, f.buf, it.text, rows, { type: f.type, name }) : await tg.sendPhoto(it.to, f.buf, it.text, rows, { type: f.type, name }));
+              done = true;
+            } catch (e) { console.error("[bot] comprobante:", e.message); /* se manda solo el texto */ }
+          }
+          if (!done && it.copy_from) { try { out = ref(it.to, await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows)); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
           if (!done) out = ref(it.to, await tg.sendMessage(it.to, it.text, { rows }));
         } else if (it.kind === "client_message") {
           out = ref(it.to, it.copy_from ? await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id) : await tg.sendMessage(it.to, it.text)); // foto/audio/archivo del admin, o texto
@@ -664,6 +681,7 @@ function createBot({ tg, api, cfg }) {
         } else if (it.kind === "client_chat_closed") await tg.sendMessage(it.to, t(L, "chatClosed"), { keyboard: await clientKb(it.to, L) });
         else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
         else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
+        else if (it.kind === "portal_access") { if (it.text) await tg.sendMessage(it.to, it.text, { rows: it.url ? [[{ text: t(L, "webBtnOpen"), url: it.url }]] : undefined }); } // datos de la cuenta web enviados por el admin (vacío = ya caducó)
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
           await tg.sendMessage(it.to, it.text);

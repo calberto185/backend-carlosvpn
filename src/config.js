@@ -57,6 +57,14 @@ function load(env = process.env) {
     // Quién atiende los pagos por Telegram (ids numéricos separados por coma). Reciben el aviso con la captura y los botones.
     adminTelegramIds: [...new Set(String(env.ADMIN_TELEGRAM_ID || "").split(/[\s,;]+/).filter((x) => /^[1-9]\d{4,15}$/.test(x)))],
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
+    // Tienda pública (vpnshop) y panel: direcciones que van en los avisos al admin.
+    shopUrl: (httpUrl(env.SHOP_URL) || "https://vpnshop.carlosvm.me").replace(/\/+$/, ""),
+    panelUrl: (httpUrl(env.PANEL_URL) || "https://panelvpn.carlosvm.me").replace(/\/+$/, ""),
+    // Avisos al admin de pagos por atender, además de Telegram: correo (necesita SMTP) y WhatsApp.
+    adminEmails: [...new Set(String(env.ADMIN_EMAIL || "").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(x)))],
+    adminWhatsapp: [...new Set(String(env.ADMIN_WHATSAPP || "").split(/[,;]+/).map((x) => x.replace(/[^\d+]/g, "")).filter((x) => /^\+?\d{7,15}$/.test(x)).map((x) => (x.startsWith("+") ? x : `+${x}`)))],
+    // CallMeBot (opcional): entrega los WhatsApp al admin sin bot de WhatsApp. Sin clave, quedan en cola para el bot de WhatsApp.
+    callmebotKey: /^[A-Za-z0-9]{4,40}$/.test(String(env.CALLMEBOT_APIKEY || "").trim()) ? String(env.CALLMEBOT_APIKEY).trim() : "",
   };
   cfg.happProvider = Boolean(cfg.happProviderId);
   // Nombre de la suscripción que muestran las apps (Happ, v2rayN, FlClashX…). Por defecto "BRAND_NAME | BRAND_NAME_RU".

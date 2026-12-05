@@ -21,6 +21,9 @@ const OPEN = ["pending", "verifying"];
 const notify = require("../notify/service");
 const evidenceMsg = (m) => (m && Number.isInteger(Number(m.chat_id)) && Number.isInteger(Number(m.message_id)) ? { chat_id: Number(m.chat_id), message_id: Number(m.message_id) } : null);
 const adminNotify = require("../notify/admin");
+const { emit } = require("../lib/events");
+// Aviso en tiempo real (panel y área del cliente) de que una orden cambió. Solo ids, nunca datos.
+const changed = (p, action) => { if (p) emit("payment", { payment_id: p.id, client_id: p.client_id, action }); };
 const RENEW_MODES = ["new", "keep", "replace"];
 
 const pick = (obj, lang, fallback = "es") => (obj && (obj[lang] || obj.en || obj[fallback] || obj[Object.keys(obj)[0]])) || "";
@@ -71,7 +74,7 @@ async function createOrder(db, cfg, input, ctx = {}) {
 
   const found = await findClient(db, input);
   const known = found.client;
-  if (known && found.username && known.telegram_username !== found.username) await db.collection("clients").updateOne({ id: known.id }, { $set: { telegram_username: found.username, updatedAt: new Date() } }); // el @usuario cambia
+  if (known && found.username && known.telegram_username !== found.username) { await db.collection("clients").updateOne({ id: known.id }, { $set: { telegram_username: found.username, updatedAt: new Date() } }); await require("../portal/service").syncKeys(db, { ...known, telegram_username: found.username }); } // el @usuario cambia (y con él cómo entra a la web)
   if (known && known.state === "bloqueado") throw err("Este cliente está bloqueado");
 
   // Modo de la compra: "new" crea una suscripción más (no toca las demás); "keep" suma los días a la suscripción indicada
@@ -113,21 +116,23 @@ async function createOrder(db, cfg, input, ctx = {}) {
   // El cliente se crea al final: una orden inválida o una pasarela caída no dejan registros a medias.
   if (!known) payment.client_id = (await clients.createClient(db, { ...found.draft, source: ctx.source || "directo" }, ctx.actor || null)).id;
   await db.collection("payments").insertOne(payment);
+  changed(payment, "created");
   return payment;
 }
 
 // El cliente avisa que ya pagó (referencia y/o captura). Pasa a "verifying" para que el admin lo revise.
-async function reportPayment(db, id, { reference, evidence_url, evidence_msg } = {}, { clientId, cfg } = {}) {
+async function reportPayment(db, id, { reference, evidence_url, evidence_msg, evidence_file } = {}, { clientId, cfg } = {}) {
   const p = await getPayment(db, id);
   if (!p) throw err("No existe esa orden");
   if (clientId && p.client_id !== clientId) throw err("Esa orden no es de este cliente");
   if (methods.isGateway(p.method_type)) throw err("Esta orden se confirma sola al pagar en la pasarela");
   const ref = String(reference || "").trim().slice(0, 200), url = String(evidence_url || "").trim();
   if (url && !/^https:\/\/\S+$/.test(url)) throw err("evidence_url debe ser una URL https://");
-  if (!ref && !url) throw err("Indica la referencia del pago o el enlace de la captura");
-  const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, { $set: { state: "verifying", reference: ref, evidence_url: url, ...(evidenceMsg(evidence_msg) ? { evidence_msg: evidenceMsg(evidence_msg) } : {}), updatedAt: new Date() }, $push: { states: { state: "verifying", at: new Date(), by: "cliente" } } });
+  if (!ref && !url && !evidence_file) throw err("Indica la referencia del pago o el comprobante");
+  const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, { $set: { state: "verifying", reference: ref || p.reference || "", evidence_url: url, ...(evidenceMsg(evidence_msg) ? { evidence_msg: evidenceMsg(evidence_msg) } : {}), ...(evidence_file ? { evidence_file } : {}), updatedAt: new Date() }, $push: { states: { state: "verifying", at: new Date(), by: "cliente" } } });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
   const out = await getPayment(db, id);
+  changed(out, "reported");
   if (cfg) { try { await adminNotify.enqueuePaymentReported(db, cfg, out); } catch (e) { console.error("[notify] aviso al admin:", e.message); } }
   return out;
 }
@@ -144,7 +149,9 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
   });
   const first = !!r.matchedCount; // solo quien cambió el estado "gana"
   const fulfilled = await fulfill(db, cfg, id, { fetchImpl });
-  return { payment: await getPayment(db, id), first, fulfillment: fulfilled };
+  const out = await getPayment(db, id);
+  changed(out, "paid");
+  return { payment: out, first, fulfillment: fulfilled };
 }
 
 async function rejectPayment(db, id, { by, reason, cfg } = {}) {
@@ -156,6 +163,7 @@ async function rejectPayment(db, id, { by, reason, cfg } = {}) {
   });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
   const out = await getPayment(db, id);
+  changed(out, "rejected");
   if (cfg) { try { await notify.enqueueOrderEvent(db, cfg, out, "rejected"); } catch (e) { console.error("[notify] rechazo:", e.message); } }
   return out;
 }
