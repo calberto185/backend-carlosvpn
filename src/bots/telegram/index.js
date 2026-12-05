@@ -5,6 +5,27 @@ const { createTg } = require("./tg");
 const { createApi } = require("./backend");
 const { createBot } = require("./bot");
 const { norm } = require("./strings");
+const WebSocket = require("ws");
+
+// Tiempo real: el backend avisa por WebSocket (/api/ws, con la clave de servicio) cuando hay algo en la cola,
+// y el bot lo entrega al instante. Si el socket se cae, se reconecta solo; el repaso periódico queda de respaldo.
+function listenBackend({ baseUrl, serviceKey, onOutbox }) {
+  const url = baseUrl.replace(/^http/, "ws").replace(/\/+$/, "") + "/api/ws";
+  let delay = 1000, ws = null, closed = false;
+  const connect = () => {
+    if (closed) return;
+    ws = new WebSocket(url, { headers: { "x-service-key": serviceKey }, handshakeTimeout: 10000, maxPayload: 64 * 1024 });
+    let alive = true;
+    const beat = setInterval(() => { if (!alive) return ws.terminate(); alive = false; }, 75000); // el backend hace ping cada 30 s
+    ws.on("ping", () => { alive = true; });
+    ws.on("open", () => { delay = 1000; console.log("[bot] tiempo real conectado"); onOutbox(); });
+    ws.on("message", (raw) => { try { const ev = JSON.parse(String(raw)); if (ev.type === "outbox" && (!ev.channel || ev.channel === "telegram")) onOutbox(); } catch { /* ignorar */ } });
+    ws.on("error", (e) => console.error("[bot] tiempo real:", e.message));
+    ws.on("close", () => { clearInterval(beat); if (!closed) setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); });
+  };
+  connect();
+  return () => { closed = true; if (ws) ws.close(); };
+}
 
 async function main() {
   const env = process.env;
@@ -17,8 +38,16 @@ async function main() {
   await tg.call("deleteWebhook", { drop_pending_updates: false }).catch(() => {}); // long polling no convive con un webhook
 
   let stop = false; process.on("SIGTERM", () => { stop = true; }); process.on("SIGINT", () => { stop = true; });
-  let busy = false;
-  const timer = setInterval(async () => { if (busy) return; busy = true; try { await bot.pump(); } catch (e) { console.error("[bot] avisos:", e.message); } finally { busy = false; } }, 10000);
+  // Entrega de la cola: al instante cuando el backend avisa, y cada 15 s de respaldo. Nunca dos a la vez;
+  // si llega un aviso durante una entrega, o el lote vino lleno (20), se repasa otra vez enseguida.
+  let busy = false, again = false;
+  const run = async () => {
+    if (busy) { again = true; return; }
+    busy = true;
+    try { let n; do { again = false; n = await bot.pump(); } while (again || n >= 20); } catch (e) { console.error("[bot] avisos:", e.message); } finally { busy = false; }
+  };
+  const timer = setInterval(run, 15000);
+  const stopRt = listenBackend({ baseUrl: env.BACKEND_URL || "http://backend:3000", serviceKey: env.BOT_API_KEY, onOutbox: run });
   let offset = 0, backoff = 1000;
   while (!stop) {
     try {
@@ -26,6 +55,6 @@ async function main() {
       for (const u of ups) { offset = u.update_id + 1; await bot.handleUpdate(u); }
     } catch (e) { console.error("[bot]", e.message); await new Promise((r) => setTimeout(r, backoff)); backoff = Math.min(backoff * 2, 30000); }
   }
-  clearInterval(timer);
+  clearInterval(timer); stopRt();
 }
 main().catch((e) => { console.error(e.message); process.exit(1); });

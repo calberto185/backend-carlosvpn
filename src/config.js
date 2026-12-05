@@ -16,6 +16,10 @@ function load(env = process.env) {
     brandName: env.BRAND_NAME || "Carlos VPN",
     brandNameRu: env.BRAND_NAME_RU || "КарлосВПН",
     supportUrl: httpUrl(env.SUPPORT_URL),
+    // Área de clientes: la dirección que el bot le da al cliente. Si bloquean el dominio principal, se cambia por el de respaldo
+    // (p. ej. https://mivpn.carlosvm.xyz). Caddy sirve los dos (PORTAL_DOMAINS en infra).
+    portalUrl: (httpUrl(env.PORTAL_URL) || "https://mivpn.carlosvm.me").replace(/\/+$/, ""),
+    botUrl: httpUrl(env.TELEGRAM_BOT_URL), // https://t.me/<bot>: botón «Renovar» y «Abrir el bot» del área de clientes
     profileWebUrl: httpUrl(env.PROFILE_WEB_URL),
     mongoUri: env.MONGO_URI || "mongodb://localhost:27017",
     mongoDb: env.MONGO_DB || "carlosvpn",
@@ -37,6 +41,8 @@ function load(env = process.env) {
     defaultLocale: env.DEFAULT_LOCALE || "es",
     sessionTtlHours: num(env.SESSION_TTL_HOURS, 12),
     // Pagos. Los secretos de las pasarelas viven solo en el entorno (nunca en la base ni en la API).
+    // Orígenes extra permitidos para el WebSocket del panel (/api/ws), separados por coma. Por defecto solo el mismo host.
+    wsOrigins: String(env.WS_ORIGINS || "").split(",").map((x) => x.trim().replace(/\/+$/, "")).filter((x) => /^https?:\/\/[^\s/]+$/.test(x)),
     serviceKey: String(env.BOT_API_KEY || "").trim(), // clave que usan los bots y la web de ventas para llamar a /api/bot/*
     nowpayments: { apiKey: String(env.NOWPAYMENTS_API_KEY || "").trim(), ipnSecret: String(env.NOWPAYMENTS_IPN_SECRET || "").trim() },
     cryptobot: { token: String(env.CRYPTOBOT_API_TOKEN || "").trim() },

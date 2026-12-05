@@ -1,6 +1,7 @@
 // Avisos de vencimiento: se calculan por suscripción, se encolan por canal (telegram / whatsapp / email) y los bots o el
 // envío de correo los consumen. Una vez por ciclo de vencimiento y offset (clave única), aunque el proceso se repita o reinicie.
 const crypto = require("crypto");
+const { emit } = require("../lib/events");
 const { DAY, graceMs } = require("../lib/lifecycle");
 const { normalize } = require("../i18n");
 const { render, renderOrder } = require("./templates");
@@ -52,7 +53,7 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
       const key = `${base}|${channel}`;
       if (await db.collection("outbox").findOne({ key })) continue;
       const doc = { id: crypto.randomUUID(), key, kind: "expiry", k, channel, to: String(to), lang: msg.lang, subject: msg.subject, text: msg.text, sub_id: sub.id, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
-      try { await db.collection("outbox").insertOne(doc); created.push(doc.id); } catch (e) { if (e && e.code !== 11000) throw e; } // 11000: otra instancia ya lo creó
+      try { await db.collection("outbox").insertOne(doc); created.push(doc.id); emit("outbox", { channel }); } catch (e) { if (e && e.code !== 11000) throw e; } // 11000: otra instancia ya lo creó
     }
   }
   return created;
@@ -77,7 +78,7 @@ async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } =
   } else vars.reason = payment.reject_reason || "";
   const text = renderOrder(lang, kind, vars, cfg.renewUrl || cfg.supportUrl);
   const doc = { id: crypto.randomUUID(), key, kind: "order_" + event, k: 0, channel: payment.source, to: String(to), lang, subject: "", text, sub_id: payment.subscription_id || null, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
-  try { await db.collection("outbox").insertOne(doc); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
+  try { await db.collection("outbox").insertOne(doc); emit("outbox", { channel: doc.channel }); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
 }
 
 // Un bot (o el envío de correo) reclama avisos de su canal. Reclamo atómico con arrendamiento: si no confirma, se reintenta.
@@ -91,16 +92,21 @@ async function claim(db, { channel, limit = 20, now = Date.now() }) {
     if (out.length >= lim) break;
     if (d.attempts >= MAX_ATTEMPTS) { await db.collection("outbox").updateOne({ id: d.id, attempts: d.attempts }, { $set: { state: "failed", error: d.error || "demasiados intentos", updatedAt: new Date(now) } }); continue; }
     const r = await db.collection("outbox").updateOne({ id: d.id, state: d.state, attempts: d.attempts }, { $set: { state: "sending", attempts: d.attempts + 1, lease_until: now + LEASE_MS, updatedAt: new Date(now) } });
-    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null });
+    if (r.matchedCount) out.push({ id: d.id, kind: d.kind, channel: d.channel, to: d.to, lang: d.lang, subject: d.subject, text: d.text, actions: d.actions || [], copy_from: d.copy_from || null, url: d.url || null, html: d.html || null, hint: !!d.hint, client_id: d.client_id || null, del: d.del || null, meta: d.meta || null });
   }
   return out;
 }
 
 // ok:true → enviado. ok:false → vuelve a la cola (o falla si es permanente: p. ej. el usuario bloqueó al bot).
-async function ack(db, id, { ok, error = "", permanent = false, now = Date.now() }) {
+// sent = { chat_id, message_id } del mensaje ya entregado en Telegram: en las conversaciones se guarda en el historial
+// (tg_client / tg_admin) para que el admin pueda borrarlo también del chat.
+async function ack(db, id, { ok, error = "", permanent = false, sent = null, now = Date.now() }) {
   const d = await db.collection("outbox").findOne({ id });
   if (!d) throw Object.assign(new Error("No existe ese aviso"), { code: "VALIDATION" });
   if (d.state === "sent") return d;
+  if (ok && sent && d.msg_id && ["client", "admin"].includes(d.side) && Number.isInteger(Number(sent.message_id))) {
+    await db.collection("messages").updateOne({ id: d.msg_id }, { $set: { [`tg_${d.side}`]: { chat_id: String(sent.chat_id || d.to), message_id: Number(sent.message_id) } } });
+  }
   const set = ok ? { state: "sent", sent_at: new Date(now), error: "" } : { state: permanent || d.attempts >= MAX_ATTEMPTS ? "failed" : "pending", error: String(error).slice(0, 300) };
   await db.collection("outbox").updateOne({ id }, { $set: { ...set, lease_until: null, updatedAt: new Date(now) } });
   return db.collection("outbox").findOne({ id });

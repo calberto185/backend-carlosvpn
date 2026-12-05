@@ -6,6 +6,7 @@ const { createRegistry } = require("./providers");
 const { seedRoles } = require("./auth/roles");
 const { startRunner } = require("./notify/runner");
 const { seedCountries } = require("./admin/countries");
+const { attachRealtime } = require("./realtime/ws");
 
 async function main() {
   const cfg = load();
@@ -39,6 +40,18 @@ async function main() {
   await seedRoles(db); // crea admin/manager/support si faltan y añade pantallas nuevas sin tocar lo editado
   const app = createApp({ repo: createRepo(db), providers: createRegistry(), cfg, db });
   startRunner(db, cfg);
-  app.listen(cfg.port, () => console.log(`${cfg.brandName} backend en :${cfg.port}`));
+  await db.collection("conversations").createIndex({ client_id: 1, open: 1 });
+  await db.collection("messages").createIndex({ client_id: 1, createdAt: -1 });
+  await db.collection("messages").createIndex({ conversation_id: 1 });
+  // Área de clientes: sesiones, enlaces y códigos caducan solos (TTL de MongoDB).
+  await db.collection("clients").createIndex({ portal_keys: 1 });
+  await db.collection("portal_sessions").createIndex({ token_hash: 1 }, { unique: true });
+  await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+  await db.collection("portal_tokens").createIndex({ hash: 1 }, { unique: true });
+  await db.collection("portal_tokens").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+  await db.collection("portal_challenges").createIndex({ id: 1 }, { unique: true });
+  await db.collection("portal_challenges").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+  const server = app.listen(cfg.port, () => console.log(`${cfg.brandName} backend en :${cfg.port}`));
+  attachRealtime(server, { db, cfg }); // tiempo real en /api/ws (mensajes del panel y aviso a los bots)
 }
 main().catch((e) => { console.error(e); process.exit(1); });

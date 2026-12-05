@@ -1,6 +1,7 @@
 // Acceso del cliente a su VPN: enlace, QR, mensaje con los pasos (instalar la app y conectarse),
 // regenerar el enlace (si se filtró) y enviarlo por Telegram, correo o WhatsApp.
 const crypto = require("crypto");
+const { emit } = require("../lib/events");
 const QRCode = require("qrcode");
 const { generateSubToken } = require("../lib/token");
 const { normalize } = require("../i18n");
@@ -183,6 +184,7 @@ async function sendAccess(db, envCfg, subId, { channel, lang, now = Date.now() }
   const doc = { id: crypto.randomUUID(), key: `access|${sub.id}|${channel}|${now}`, kind: "access", k: 0, channel, to: ch.to, lang: msg.lang,
     subject: msg.subject, text: msg.text, html: msg.html, url: msg.url, sub_id: sub.id, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
   await db.collection("outbox").insertOne(doc);
+  emit("outbox", { channel });
   return { channel, queued: doc.id, lang: msg.lang };
 }
 

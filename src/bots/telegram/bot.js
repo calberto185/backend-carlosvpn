@@ -5,7 +5,10 @@ const { t, norm, LANGS } = require("./strings");
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
 const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
-const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin"];
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web"];
+// Teclado del admin mientras conversa con un cliente (siempre en español, como el resto del modo admin).
+const ADM_CLOSE = "❌ Cerrar comunicación con cliente", ADM_HIST = "📜 Historial de la conversación";
+const ADMIN_CHAT_KB = [[ADM_CLOSE], [ADM_HIST]];
 const flag = (c) => /^[A-Z]{2}$/.test(c) ? String.fromCodePoint(...[...c].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : "🌍";
 const fold = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, PHONE = /^\+?\d{6,16}$/;
@@ -22,7 +25,7 @@ function createBot({ tg, api, cfg }) {
     if (!s || Date.now() - s.ts > TTL_MS) { s = { lang: norm(from && from.language_code) || cfg.defaultLang || "es", ts: Date.now() }; sessions.set(chat, s); }
     s.ts = Date.now(); return s;
   };
-  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country"].includes(k)) delete s[k]; };
+  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country", "chat"].includes(k)) delete s[k]; }; // "chat": conversación del admin con un cliente
   const btn = (text, data) => ({ text, callback_data: data });
   const labelMap = new Map(); for (const l of LANGS) for (const k of KB_KEYS) labelMap.set(t(l, k), k);
   let allCache = null;
@@ -60,20 +63,22 @@ function createBot({ tg, api, cfg }) {
     try {
       const r = await api.subscriptions(from.id, s.lang);
       const subs = r.subscriptions.filter((x) => x.status !== "revoked");
-      s.prof = { client: r.client, subs, registered: !!(r.client && r.client.registered), hasVpn: subs.length > 0 };
+      s.prof = { client: r.client, subs, registered: !!(r.client && r.client.registered), hasVpn: subs.length > 0, chatOpen: !!(r.client && r.client.chat_open) };
     } catch { s.prof = s.prof || { client: null, subs: [], registered: false, hasVpn: false }; }
     return s.prof;
   }
   const kbRows = (L, p, admin) => {
     const b = (k) => t(L, k);
     const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
-      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")]]
-      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang")]];
+      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web")]]
+      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")]];
     if (admin) rows.push([b("kb_admin")]);
+    if (p.chatOpen) rows.unshift([b("kb_endchat")]); // en conversación con soporte: puede cancelarla desde su teclado
     return rows;
   };
   async function menu(chat, s, from, text) {
     reset(s);
+    if (isAdmin(from.id) && s.chat) return tg.sendMessage(chat, text || `💬 Sigues en conversación con ${s.chat.name}. Lo que escribas le llega a él.`, { keyboard: ADMIN_CHAT_KB });
     const p = await profile(s, from);
     return tg.sendMessage(chat, text || t(s.lang, "welcome", { brand: brand(s.lang) }), { keyboard: kbRows(s.lang, p, isAdmin(from.id)) });
   }
@@ -233,6 +238,14 @@ function createBot({ tg, api, cfg }) {
     ? send(chat, t(s.lang, `guide_${os}`), [[btn(t(s.lang, "kb_config"), "m:cfg")], [btn(t(s.lang, "guideBtn"), "sp:guide")]])
     : send(chat, t(s.lang, "guidePick"), ["android", "ios", "windows", "macos"].map((o) => [btn(t(s.lang, `os_${o}`), `gd:${o}`)]));
   const manageScreen = (chat, s) => send(chat, t(s.lang, "manageText"), [[btn(t(s.lang, "manageRenew"), "m:buy")], [btn(t(s.lang, "manageConfig"), "m:cfg")], [btn(t(s.lang, "manageHelp"), "m:help")]]);
+  // «🔐 Acceso web»: enlace de un solo uso para crear o cambiar la contraseña del área de clientes, y cómo entrar.
+  async function webAccess(chat, s, from) {
+    let r;
+    try { r = await api.portalLink(from.id); } catch (e) { if (e.status === 404) return send(chat, t(s.lang, "msgNeedReg")); throw e; }
+    const logins = r.logins.map((x) => (/^\d+$/.test(x) || x.includes("@") ? x : `@${x}`)).join(" · ");
+    return send(chat, t(s.lang, r.has_password ? "webAccessChange" : "webAccessNew", { portal: r.portal_url, logins }),
+      [[{ text: t(s.lang, r.has_password ? "webBtnChange" : "webBtnCreate"), url: r.url }], [{ text: t(s.lang, "webBtnOpen"), url: r.portal_url }]]);
+  }
   const langScreen = (chat, s) => send(chat, t(s.lang, "chooseLang"), [LANGS.map((l) => btn(l.toUpperCase(), `l:${l}`))]);
 
   async function adminMenu(chat, s, from) {
@@ -264,10 +277,96 @@ function createBot({ tg, api, cfg }) {
       lines.push("", `🔗 ${x.label || x.plan || x.id.slice(0, 6)} · ${STAND[x.status === "suspended" ? "suspended" : x.phase] || x.phase} · vence ${day(x.expires_at)}`);
       rows.push([btn(x.status === "suspended" ? "▶️ Reactivar" : "⏸ Suspender", `ap:${x.status === "suspended" ? "sr" : "ss"}:${x.id}`), btn("+7", `ap:ex:${x.id}:7`), btn("+30", `ap:ex:${x.id}:30`), btn("+90", `ap:ex:${x.id}:90`)]);
     }
-    if (c.telegram_id) rows.push([btn("✉️ Escribirle", `ap:cm:${c.id}`)]);
+    if (c.telegram_id) rows.push([btn("✉️ Escribirle", `ap:cm:${c.id}`), btn("📜 Conversaciones", `ap:hl:${c.id}`)]);
     rows.push([btn("⬅️ Admin", "ap:menu")]);
     return send(chat, lines.join("\n"), rows);
   }
+  // ---- Conversación directa con un cliente ----
+  // Mientras está abierta, todo lo que el admin escribe (texto, fotos, audios, archivos) le llega al cliente,
+  // y tras cada envío el bot ofrece cerrarla para volver a las funciones normales.
+  const chatRows = (c, msgId) => [[btn("❌ Cerrar comunicación", `ap:cx:${c.clientId}`), ...(msgId ? [btn("🗑 Borrar este mensaje", `ap:dm:${msgId}`)] : [btn("👤 Ficha", `ap:cv:${c.clientId}`)])]];
+  async function openChat(chat, s, from, ref) {
+    let r;
+    try { r = await api.adminChatOpen(String(from.id), ref); }
+    catch (e) { return send(chat, e.status === 409 ? "⚠️ Ese cliente no tiene Telegram: no se le puede escribir por el bot." : "⚠️ No encontré ese cliente."); }
+    const prev = s.chat && s.chat.clientId !== r.client.id ? s.chat.name : null;
+    s.step = null;
+    s.chat = { clientId: r.client.id, convId: r.conversation_id, name: `${r.client.name}${r.client.telegram_username ? ` (@${r.client.telegram_username})` : ""}` };
+    const hist = r.history.length ? `\n\nÚltimos mensajes:\n${r.history.map((m) => `${m.direction === "in" ? "👤" : "🛠"} ${m.text || "📎 archivo"}`).join("\n")}` : "";
+    return tg.sendMessage(chat, [`💬 Conversación ${r.created ? "abierta" : "retomada"} con ${s.chat.name}. Se guarda en el historial.`,
+      "Todo lo que escribas aquí (texto, fotos, audios, archivos) le llegará por el bot, y sus respuestas te llegarán a ti.",
+      `Para terminar pulsa «${ADM_CLOSE}» en el teclado.`,
+      ...(r.taken_from ? ["(La llevaba otro administrador; ahora la llevas tú.)"] : []),
+      ...(prev ? [`(Dejaste de escribirle a ${prev}; su conversación sigue abierta.)`] : [])].join("\n") + hist, { keyboard: ADMIN_CHAT_KB });
+  }
+  async function closeChat(chat, s, from, clientId) {
+    const id = clientId || (s.chat && s.chat.clientId);
+    if (!id) return menu(chat, s, from);
+    const r = await api.adminChatClose(String(from.id), id);
+    if (s.chat && s.chat.clientId === id) delete s.chat;
+    return menu(chat, s, from, r.closed ? `✅ Comunicación con ${r.client.name} cerrada (se le avisó al cliente). Quedó guardada en el historial. Vuelves al modo normal.` : `La comunicación con ${r.client.name} ya estaba cerrada. Vuelves al modo normal.`);
+  }
+  async function chatSend(chat, s, from, m, text) {
+    const c = s.chat;
+    if (text === ADM_CLOSE || /^\/(cancel|cerrar|close)\b/i.test(text)) return closeChat(chat, s, from);
+    if (text === ADM_HIST) return conversationScreen(chat, s, from, c.convId);
+    if (labelMap.get(text) || text.startsWith("/")) return tg.sendMessage(chat, `Estás en conversación con ${c.name}: lo que escribas le llega a él. Ciérrala con «${ADM_CLOSE}» para usar el menú.`, { keyboard: ADMIN_CHAT_KB });
+    const copy_from = m.text === undefined ? { chat_id: chat, message_id: m.message_id } : null; // foto, audio, archivo… se copia tal cual
+    let r;
+    try { r = await api.adminClientMsg(String(from.id), c.clientId, copy_from ? String(m.caption || "").trim() : text, { copy_from, tg_msg: { chat_id: chat, message_id: m.message_id }, in_chat: true }); }
+    catch (e) {
+      if (e.status === 409 && e.body && e.body.error === "chat_closed") { delete s.chat; return menu(chat, s, from, `La comunicación con ${c.name} ya estaba cerrada (la cerró el cliente o pasó un día sin mensajes). No se envió. Vuelves al modo normal.`); }
+      return send(chat, `⚠️ No se pudo enviar: ${e.message}`, chatRows(c));
+    }
+    return send(chat, `✅ Enviado a ${c.name}.\n¿Terminaste? Cierra la comunicación para volver al modo normal; si no, sigue escribiendo.`, chatRows(c, r.id));
+  }
+
+  // ---- Historial de conversaciones (solo admins; solo ellos pueden borrar) ----
+  const hhmm = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "" : `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}`; };
+  async function conversationsScreen(chat, s, from, clientId) {
+    const r = await api.adminConversations(String(from.id), clientId);
+    if (!r.conversations.length) return send(chat, `📜 ${r.client.name} no tiene conversaciones guardadas.`, [[btn("👤 Ficha", `ap:cv:${clientId}`)]]);
+    const lines = r.conversations.map((x, i) => `${i + 1}. ${hhmm(x.opened_at)} UTC · ${x.open ? "🟢 abierta" : "cerrada"} · ${x.count} mensajes`);
+    const rows = []; const btns = r.conversations.map((x, i) => btn(`📜 ${i + 1}`, `ap:hc:${x.id}`));
+    for (let i = 0; i < btns.length; i += 5) rows.push(btns.slice(i, i + 5));
+    rows.push([btn("💬 Escribirle", `ap:cm:${clientId}`), btn("👤 Ficha", `ap:cv:${clientId}`)]);
+    return send(chat, [`📜 Conversaciones con ${r.client.name}:`, "", ...lines].join("\n"), rows);
+  }
+  async function conversationScreen(chat, s, from, convId) {
+    if (!convId) return send(chat, "No hay una conversación abierta.");
+    let r; try { r = await api.adminConversation(String(from.id), convId); } catch { return send(chat, "Esa conversación ya no existe (se borró)."); }
+    const msgs = r.messages.slice(-20);
+    const first = r.messages.length - msgs.length;
+    const lines = msgs.map((m, i) => `${first + i + 1}. ${hhmm(m.at).slice(11)} ${m.direction === "in" ? "👤" : "🛠"} ${(m.text || "📎 archivo").slice(0, 160)}`);
+    s.hist = { convId, ids: msgs.map((m) => m.id), first };
+    const rows = []; const btns = msgs.map((m, i) => btn(`🗑${first + i + 1}`, `ap:dm:${m.id}`));
+    for (let i = 0; i < btns.length; i += 5) rows.push(btns.slice(i, i + 5));
+    rows.push([btn("🗑 Borrar toda la conversación", `ap:dc:${convId}`)]);
+    if (r.client) rows.push([btn("⬅️ Conversaciones", `ap:hl:${r.client.id}`)]);
+    const head = `📜 ${r.client ? r.client.name : "Cliente"} · ${hhmm(r.conversation.opened_at)} UTC · ${r.conversation.open ? "🟢 abierta" : "cerrada"} · ${r.messages.length} mensajes`;
+    return send(chat, [head, ...(first ? [`(se muestran los últimos ${msgs.length})`] : []), "", ...(lines.length ? lines : ["(sin mensajes)"]), "", "🗑N borra ese mensaje del historial y, si tiene menos de 48 h, también del chat del cliente."].join("\n").slice(0, 4000), rows);
+  }
+  // Borra en Telegram las copias que aún se puedan (el bot puede borrar mensajes de menos de 48 h en chats privados).
+  async function wipe(list) {
+    let n = 0;
+    for (const x of list || []) { try { await tg.deleteMessage(x.chat_id, x.message_id); n++; } catch { /* más de 48 h o ya borrado */ } }
+    return n;
+  }
+  async function deleteMessageFlow(chat, s, from, id, confirmed) {
+    if (!confirmed) return send(chat, "¿Borrar este mensaje del historial (y del chat, si tiene menos de 48 h)? No se puede deshacer.", [[btn("🗑 Sí, borrar", `ap:dmy:${id}`), btn("Cancelar", "ap:noop")]]);
+    let r; try { r = await api.adminDeleteMessage(String(from.id), id); } catch { return send(chat, "Ese mensaje ya no existe."); }
+    const n = await wipe(r.telegram);
+    return send(chat, `🗑 Mensaje borrado del historial${n ? ` y de ${n} chat${n > 1 ? "s" : ""} de Telegram` : ""}.`, r.conversation_id ? [[btn("📜 Ver conversación", `ap:hc:${r.conversation_id}`)]] : undefined);
+  }
+  async function deleteConversationFlow(chat, s, from, id, confirmed) {
+    if (!confirmed) return send(chat, "¿Borrar TODA esta conversación del historial? También se borran del chat de Telegram los mensajes de menos de 48 h. No se puede deshacer.", [[btn("🗑 Sí, borrar todo", `ap:dcy:${id}`), btn("Cancelar", `ap:hc:${id}`)]]);
+    let r; try { r = await api.adminDeleteConversation(String(from.id), id); } catch { return send(chat, "Esa conversación ya no existe."); }
+    const n = await wipe(r.telegram);
+    const text = `🗑 Conversación borrada: ${r.count} mensajes del historial${n ? `, ${n} también del chat` : ""}.${r.was_open ? " Estaba abierta: quedó cerrada y se avisó al cliente." : ""}`;
+    if (s.chat && s.chat.convId === id) { delete s.chat; return menu(chat, s, from, `${text} Vuelves al modo normal.`); }
+    return send(chat, text, [[btn("📜 Conversaciones", `ap:hl:${r.client_id}`)]]);
+  }
+
   async function adminSubAction(chat, s, from, kind, id, days) {
     const by = String(from.id);
     if (kind === "ss") { const r = await api.adminSub(by, id, "suspend"); return send(chat, `⏸ Suspendida.${(r.panel_sync || []).some((x) => !x.ok) ? " ⚠️ El panel VPN no respondió; se reintentará al sincronizar." : ""}`); }
@@ -291,6 +390,8 @@ function createBot({ tg, api, cfg }) {
       case "kb_manage": return manageScreen(chat, s);
       case "kb_register": s.afterReg = null; return startReg(chat, s, from);
       case "kb_lang": return langScreen(chat, s);
+      case "kb_web": return webAccess(chat, s, from);
+      case "kb_endchat": { const r = await api.clientChatClose(from.id).catch(() => ({ closed: false })); return menu(chat, s, from, t(s.lang, r.closed ? "chatEnded" : "chatNone")); }
       case "kb_admin": return adminMenu(chat, s, from);
     }
   }
@@ -384,8 +485,14 @@ function createBot({ tg, api, cfg }) {
       if (kind === "cv") return adminClientCard(chat, s, from, rest.join(":"));
       if (kind === "ss" || kind === "sr") return adminSubAction(chat, s, from, kind, rest[0]);
       if (kind === "ex") return adminSubAction(chat, s, from, "ex", rest[0], rest[1]);
-      if (kind === "cm") { s.step = "cmsg"; s.cmsgId = rest.join(":"); return send(chat, "Escribe el mensaje para el cliente (/cancel para no enviarlo)."); }
-      if (kind === "m") { s.step = "reply"; s.replyId = rest.join(":"); return send(chat, "Escribe tu respuesta al cliente (se la enviaré por este bot). /cancel para no responder."); }
+      if (kind === "cm") return openChat(chat, s, from, { client_id: rest.join(":") });
+      if (kind === "m") return openChat(chat, s, from, { message_id: rest.join(":") }); // avisos viejos con «Responder»
+      if (kind === "cx") return closeChat(chat, s, from, rest.join(":"));
+      if (kind === "hl") return conversationsScreen(chat, s, from, rest.join(":"));
+      if (kind === "hc") return conversationScreen(chat, s, from, rest.join(":"));
+      if (kind === "dm" || kind === "dmy") return deleteMessageFlow(chat, s, from, rest.join(":"), kind === "dmy");
+      if (kind === "dc" || kind === "dcy") return deleteConversationFlow(chat, s, from, rest.join(":"), kind === "dcy");
+      if (kind === "noop") return;
       return adminAction(cb, kind, rest.join(":"));
     }
     switch (k) {
@@ -455,19 +562,8 @@ function createBot({ tg, api, cfg }) {
         if (mid) await tg.clearButtons(chat, mid);
         return send(chat, `❌ Pago rechazado${out.payment.client ? ": " + out.payment.client.name : ""}. Se avisó al cliente.`);
       }
-      if (s.step === "reply" && s.replyId) {
-        const id = s.replyId; reset(s);
-        if (/^\/cancel\b/.test(text)) return send(chat, "Cancelado.");
-        await api.adminReply(id, String(from.id), text);
-        return send(chat, "✅ Respuesta enviada al cliente.");
-      }
       if (s.step === "csearch") { reset(s); return adminClients(chat, s, from, "all", 0, text.slice(0, 60)); }
-      if (s.step === "cmsg" && s.cmsgId) {
-        const id = s.cmsgId; reset(s);
-        if (/^\/cancel\b/.test(text)) return send(chat, "Cancelado.");
-        await api.adminClientMsg(String(from.id), id, text);
-        return send(chat, "✅ Mensaje enviado al cliente.");
-      }
+      if (s.chat) return chatSend(chat, s, from, m, text);
       if (/^\/pendientes\b/.test(text)) return adminList(chat, from);
       if (/^\/admin\b/.test(text)) return adminMenu(chat, s, from);
     }
@@ -509,6 +605,12 @@ function createBot({ tg, api, cfg }) {
       const id = s.orderId; reset(s);
       return send(chat, t(L, "refThanks"), [[btn(t(L, "status"), `st:${id}`)]]);
     }
+    // Fuera de cualquier paso: si soporte tiene una conversación abierta con él, su mensaje (o foto, audio…) va a soporte.
+    if (!s.step && (text || m.text === undefined)) {
+      const copy_from = m.text === undefined ? { chat_id: chat, message_id: m.message_id } : null;
+      try { await api.message(from.id, copy_from ? String(m.caption || "").trim() : text, { only_chat: true, copy_from, tg_msg: { chat_id: chat, message_id: m.message_id } }); return; }
+      catch (e) { if (e.status === 429) return send(chat, t(L, "msgLimit")); if (e.status !== 409 && e.status !== 404) throw e; }
+    }
     if (s.step === "country" && /^[A-Za-z]{2}$/.test(text)) {
       const code = text.toUpperCase();
       if (!(await allCountries()).some((c) => c.code === code)) return send(chat, t(L, "badCountry")); // código válido aunque aún no vendamos allí: se explica en la pantalla siguiente
@@ -531,25 +633,45 @@ function createBot({ tg, api, cfg }) {
   }
 
   // Envía los avisos pendientes (vencimientos, pago entregado/rechazado) y confirma cada uno al backend.
+  // Teclado de un cliente según su perfil (con «Cancelar comunicación» si está hablando con soporte).
+  async function clientKb(to, lang) { const p = await profile({ lang }, { id: Number(to) }); return kbRows(lang, p, isAdmin(to)); }
+  const ref = (to, r) => (r && r.message_id ? { chat_id: String(to), message_id: r.message_id } : null);
+
+  // Envía los avisos pendientes (vencimientos, pagos, conversaciones…) y confirma cada uno al backend.
   async function pump() {
     const { items } = await api.claim("telegram", 20);
     let sent = 0;
     for (const it of items) {
       try {
-        if (String(it.kind || "").startsWith("admin")) {
+        const L = norm(it.lang) || "es";
+        let out = null; // mensaje entregado: en conversaciones se guarda para poder borrarlo luego
+        if (it.kind === "tg_delete") { try { await tg.deleteMessage(it.to, it.del); } catch { /* más de 48 h o ya borrado */ } } // borrado pedido desde la web
+        else if (it.kind === "admin_chat_closed") {
+          // El cliente cerró: el admin sale del modo conversación y recupera su teclado normal.
+          const as = sessions.get(Number(it.to)) || sessions.get(it.to);
+          const was = as && as.chat && as.chat.clientId === it.client_id;
+          if (was) delete as.chat;
+          await tg.sendMessage(it.to, it.text, { rows: (it.actions || []).length ? [it.actions.map((a) => btn(a.text, a.data))] : undefined });
+          if (was) await tg.sendMessage(it.to, "Vuelves al modo normal.", { keyboard: kbRows(as.lang || "es", as.prof || { registered: false, hasVpn: false }, true) });
+        } else if (String(it.kind || "").startsWith("admin")) {
           const rows = (it.actions || []).length ? [(it.actions).map((a) => btn(a.text, a.data))] : undefined;
           let done = false;
-          if (it.copy_from) { try { await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
-          if (!done) await tg.sendMessage(it.to, it.text, { rows });
-        } else if (it.kind === "client_message") await tg.sendMessage(it.to, it.text);
+          if (it.copy_from) { try { out = ref(it.to, await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id, it.text, rows)); done = true; } catch { /* el mensaje original ya no existe: se manda solo el texto */ } }
+          if (!done) out = ref(it.to, await tg.sendMessage(it.to, it.text, { rows }));
+        } else if (it.kind === "client_message") {
+          out = ref(it.to, it.copy_from ? await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id) : await tg.sendMessage(it.to, it.text)); // foto/audio/archivo del admin, o texto
+          if (it.hint) await tg.sendMessage(it.to, t(L, "chatHint"), { keyboard: await clientKb(it.to, L) });
+        } else if (it.kind === "client_chat_closed") await tg.sendMessage(it.to, t(L, "chatClosed"), { keyboard: await clientKb(it.to, L) });
+        else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
+        else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
           await tg.sendMessage(it.to, it.text);
           // Si solo falla la foto no se reintenta todo (el texto ya llegó y ya lleva el enlace).
           if (it.url) { try { await tg.sendPhoto(it.to, await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), it.url); } catch (e) { console.error("[bot] QR de acceso:", e.message); } }
         }
-        else await tg.sendMessage(it.to, it.text, { rows: [[btn(t(norm(it.lang) || "es", "buy"), "m:buy")]] });
-        await api.ack(it.id, { ok: true }); sent++;
+        else await tg.sendMessage(it.to, it.text, { rows: [[btn(t(L, "buy"), "m:buy")]] });
+        await api.ack(it.id, { ok: true, sent: out }); sent++;
       }
       catch (e) {
         await api.ack(it.id, { ok: false, error: e.message, permanent: !!e.blocked }).catch(() => {});

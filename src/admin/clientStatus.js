@@ -86,7 +86,7 @@ const rel = (iso) => {
 };
 const ST = { active: "✅ activa", grace: "🟡 en gracia", expired: "🔴 vencida", suspended: "⛔ suspendida" };
 const PAY = { pending: "⏳ pendiente", verifying: "🔎 por verificar", paid: "✅ pagado", rejected: "❌ rechazado", expired: "⌛ vencido" };
-const day = (iso) => String(iso || "").slice(0, 10);
+const day = (v) => { if (!v) return ""; const d = new Date(v); return Number.isNaN(d.getTime()) ? String(v).slice(0, 10) : d.toISOString().slice(0, 10); }; // fechas de Mongo llegan como Date
 
 /**
  * Texto para el equipo de soporte. st = clientStatus(...) o null si aún no tiene cuenta; tg = { id, username, name } de Telegram.

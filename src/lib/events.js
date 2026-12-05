@@ -1,0 +1,16 @@
+// Bus de eventos en memoria del backend: las rutas avisan de lo que cambió y el servidor WebSocket lo reparte.
+// Los eventos solo dicen QUÉ cambió (tipo e ids), nunca el contenido: quien lo recibe lo pide por la API,
+// que vuelve a comprobar permisos. Así un socket nunca entrega datos que su usuario no podría ver.
+const { EventEmitter } = require("events");
+
+const bus = new EventEmitter();
+bus.setMaxListeners(0);
+const TYPES = new Set(["message", "conversation", "outbox"]);
+
+function emit(type, data = {}) {
+  if (!TYPES.has(type)) throw new Error(`evento desconocido: ${type}`);
+  const ev = { type, at: Date.now() };
+  for (const k of ["client_id", "conversation_id", "message_id", "direction", "action", "channel"]) if (data[k] != null) ev[k] = String(data[k]);
+  setImmediate(() => bus.emit("event", ev)); // nunca bloquea ni rompe la petición que lo genera
+}
+module.exports = { bus, emit, TYPES };
