@@ -11,11 +11,13 @@ const methods = require("../payments/methods");
 const payments = require("../payments/service");
 const { normalize } = require("../i18n");
 const { audit } = require("../lib/audit");
+const { emit } = require("../lib/events");
 const notify = require("../notify/service");
 const adminNotify = require("../notify/admin");
 const remna = require("../admin/remna");
 const status = require("../admin/clientStatus");
 const chats = require("../admin/chats");
+const { setupLinkFor } = require("./portal");
 const { phase } = require("../lib/lifecycle");
 const QRCode = require("qrcode");
 
@@ -159,9 +161,11 @@ function botRouter({ db, cfg, fetchImpl }) {
     const msg = { id: crypto.randomUUID(), client_id: found.client.id, conversation_id: conv ? conv.id : null, direction: "in", channel: "telegram", text, media: !!copy_from, read: false,
       ...(own ? { tg_client: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    emit("message", { client_id: found.client.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "in" });
     if (conv) {
       await chats.touch(db, found.client.id);
-      const id = await adminNotify.enqueueChatIn(db, cfg, msg, found.client, conv.admin, { copy_from });
+      // Si la lleva alguien desde la web, lo ve en la bandeja del panel (no hay Telegram al que avisar).
+      const id = /^\d+$/.test(String(conv.admin)) ? await adminNotify.enqueueChatIn(db, cfg, msg, found.client, conv.admin, { copy_from }) : null;
       return res.status(201).json({ id: msg.id, notified: id ? 1 : 0, chat: true });
     }
     let card = "";
@@ -188,6 +192,15 @@ function botRouter({ db, cfg, fetchImpl }) {
     await audit(db, req, "client_hwid_remove", s.id, { source: "telegram" });
     res.json({ ok: true });
   }));
+  // «🔐 Acceso web»: enlace de un solo uso (30 min) para crear o cambiar la contraseña del área de clientes.
+  r.post("/api/bot/portal/link", wrap(async (req, res) => {
+    const found = await payments.findClient(db, { client: { telegram_id: (req.body || {}).telegram_id } });
+    if (!found.client || !found.client.registered_at) return res.status(404).json({ error: "not_found", message: "Primero crea tu cuenta" });
+    const out = await setupLinkFor(db, cfg, found.client);
+    await audit(db, { user: null, ip: req.ip }, "portal_link", found.client.id, { source: "telegram" });
+    res.json(out);
+  }));
+
   // «Contactar a soporte»: soporte recibe la ficha del cliente antes de que este le escriba.
   r.post("/api/bot/support/contact", wrap(async (req, res) => {
     const b = req.body || {};
@@ -348,6 +361,7 @@ function botRouter({ db, cfg, fetchImpl }) {
       ...(own ? { tg_admin: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
     await adminNotify.enqueueReply(db, cfg, msg, c, text, { copy_from, hint: !!t && t.before === 0 });
+    emit("message", { client_id: c.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "out" });
     res.json({ queued: true, id: msg.id });
   }));
   // Abrir conversación con un cliente (por su id o por un mensaje suyo). Devuelve sus últimos mensajes para tener contexto.
@@ -363,6 +377,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     for (const m of await db.collection("messages").find({ client_id: c.id, direction: "in", read: false }).toArray()) await db.collection("messages").updateOne({ id: m.id }, { $set: { read: true, answered: true } });
     const h = await chats.get(db, o.conversation.id);
     await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_open", c.id, { via: "telegram", conversation: o.conversation.id });
+    emit("conversation", { client_id: c.id, conversation_id: o.conversation.id, action: "opened" });
     res.json({ client: { id: c.id, name: c.name, telegram_username: c.telegram_username || "" }, conversation_id: o.conversation.id, created: o.created,
       history: h.messages.slice(-5), taken_from: o.taken_from });
   }));
@@ -371,7 +386,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const c = await clients.getClient(db, String((req.body || {}).client_id || ""));
     if (!c) return res.status(404).json({ error: "not_found" });
     const closed = await chats.close(db, c.id, String(req.body.by));
-    if (closed) await adminNotify.enqueueChatClosed(db, cfg, c);
+    if (closed) { await adminNotify.enqueueChatClosed(db, cfg, c); emit("conversation", { client_id: c.id, conversation_id: closed.id, action: "closed" }); }
     res.json({ closed: !!closed, conversation_id: closed ? closed.id : null, client: { id: c.id, name: c.name } });
   }));
   // El cliente cancela la comunicación con soporte desde su teclado.
@@ -379,7 +394,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const found = await payments.findClient(db, { client: { telegram_id: (req.body || {}).telegram_id } });
     if (!found.client) return res.json({ closed: false });
     const closed = await chats.close(db, found.client.id, "client");
-    if (closed) await adminNotify.enqueueAdminChatClosed(db, cfg, closed.admin, found.client);
+    if (closed) { await adminNotify.enqueueAdminChatClosed(db, cfg, closed.admin, found.client); emit("conversation", { client_id: found.client.id, conversation_id: closed.id, action: "closed" }); }
     res.json({ closed: !!closed });
   }));
   // Historial (solo admins): conversaciones de un cliente, una conversación con sus mensajes, y borrar.
@@ -404,6 +419,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     if (!out) return res.status(404).json({ error: "not_found" });
     if (out.was_open) { const c = await clients.getClient(db, out.client_id); if (c) await adminNotify.enqueueChatClosed(db, cfg, c); } // estaba abierta: el cliente sale del modo conversación
     await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_delete", out.client_id, { via: "telegram", conversation: req.params.id, messages: out.count }); // sin el contenido
+    emit("conversation", { client_id: out.client_id, conversation_id: req.params.id, action: "deleted" });
     res.json(out);
   }));
   r.post("/api/bot/admin/messages/:id/delete", wrap(async (req, res) => {
@@ -411,6 +427,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const out = await chats.removeMessage(db, req.params.id);
     if (!out) return res.status(404).json({ error: "not_found" });
     await audit(db, { user: { id: by, role: "telegram" }, ip: req.ip }, "chat_message_delete", out.client_id, { via: "telegram", conversation: out.conversation_id });
+    emit("message", { client_id: out.client_id, conversation_id: out.conversation_id, message_id: req.params.id, action: "deleted" });
     res.json(out);
   }));
   r.get("/api/bot/admin/stats", wrap(async (req, res) => {

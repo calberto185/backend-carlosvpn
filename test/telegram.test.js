@@ -214,7 +214,7 @@ test("registro en el bot: país sugerido por idioma (no por teléfono), lista co
   assert.ok(s.buttons().includes("p:mensual"), "y sigue directo a los planes de su país");
   // un teclado fijo cancela cualquier paso a medias
   await s.say("📝 Crear cuenta"); await s.say("🆘 Soporte"); assert.match(s.last().text, /Soporte/);
-  await s.say("/start"); assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "💰 Mis pagos"], ["🆘 Soporte", "🌍 Idioma"]], "registrado sin VPN");
+  await s.say("/start"); assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "💰 Mis pagos"], ["🆘 Soporte", "🌍 Idioma"], ["🔐 Acceso web"]], "registrado sin VPN");
 });
 
 test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admin ve su panel con contadores", async (t) => {
@@ -227,7 +227,7 @@ test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admi
   await s.say("💰 Mis pagos"); assert.match(s.last().text, /🔎/); assert.match(s.last().text, /18 PEN/);
   await s.call(`/api/payments/${id}/confirm`, { method: "POST", token: await s.adm() });
   await s.say("/start");
-  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma"]], "con VPN: menú completo");
+  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma", "🔐 Acceso web"]], "con VPN: menú completo");
   await s.say("📊 Mi VPN"); assert.match(s.last().text, /Estado: activa/); assert.match(s.last().text, /quedan \d+ días/);
   await s.say("📲 Config y QR"); assert.ok(s.last().photo, "una sola suscripción: manda enlace + QR directo"); assert.match(s.last().text, /\/s\//);
   await s.say("⚙️ Gestionar"); assert.deepEqual(s.buttons(), ["m:buy", "m:cfg", "m:help"]);
@@ -468,4 +468,70 @@ test("comunicación con teclados: el admin tiene «Cerrar comunicación con clie
   await s.adminTap(`ap:dcy:${conv.id}`); assert.match(s.last().text, /Conversación borrada: 1 mensajes/);
   assert.equal(await s.db.collection("conversations").findOne({ id: conv.id }), null);
   assert.equal((await s.db.collection("messages").find({ conversation_id: conv.id }).toArray()).length, 0);
+});
+
+test("chat desde la web: el panel escribe por Telegram, ve las respuestas, se pasa la conversación con el bot, cierra y borra (solo con permiso)", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  let k = 2000; const orig = s.tg.sendMessage; s.tg.sendMessage = async (...a) => { await orig(...a); return { message_id: ++k }; };
+  const deleted = []; s.tg.deleteMessage = async (chat, id) => { deleted.push([String(chat), id]); };
+  await auth.createUser(s.db, { email: "soporte@test.com", password: PW, role: "support" });
+  const login = async (email) => (await (await s.call("/api/auth/login", { method: "POST", body: { email, password: PW, mode: "token" } })).json()).token;
+  const adm = await login("admin@test.com"), sup = await login("soporte@test.com");
+  const j = async (path, o = {}) => { const r = await s.call(path, o); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const cid = (await s.db.collection("clients").findOne({ telegram_id: 111 })).id;
+  let c = await j(`/api/clients/${cid}/chat`, { token: sup });
+  assert.equal(c.status, 200); assert.equal(c.body.can_chat, true); assert.equal(c.body.open, null);
+  // Soporte escribe desde la web: se abre la conversación y le llega al cliente por el bot (con su teclado de cancelar)
+  const w = await j(`/api/clients/${cid}/chat`, { method: "POST", token: sup, body: { text: "Hola Juan, te escribe soporte" } });
+  assert.equal(w.status, 201);
+  await s.bot.pump();
+  assert.ok(s.out.some((o) => o.chat === "111" && /te escribe soporte/.test(o.text)));
+  assert.equal(s.out.filter((o) => o.chat === "111" && o.keyboard).pop().keyboard[0][0], "❌ Cancelar comunicación con soporte");
+  // El cliente responde: no va a ningún Telegram de admin (la lleva la web); aparece en la bandeja sin leer
+  await s.say("Hola, no me conecta"); const n = s.out.length; await s.bot.pump();
+  assert.ok(!s.out.slice(n).some((o) => String(o.chat) === "900001"));
+  let inbox = await j("/api/inbox", { token: sup });
+  assert.equal(inbox.body.items[0].client.name, "Juan"); assert.equal(inbox.body.items[0].unread, 1); assert.equal(inbox.body.items[0].owner.mine, true);
+  assert.equal((await j("/api/inbox/unread", { token: sup })).body.unread, 1);
+  c = await j(`/api/clients/${cid}/chat`, { token: sup });
+  assert.deepEqual(c.body.messages.map((m) => [m.direction, m.text]), [["out", "Hola Juan, te escribe soporte"], ["in", "Hola, no me conecta"]]);
+  assert.match(c.body.messages[0].by_name, /soporte@test\.com \(web\)/);
+  assert.equal((await j("/api/inbox/unread", { token: sup })).body.unread, 0, "al abrir el chat queda leído");
+  // Un admin la toma desde Telegram; luego la web la recupera y al admin del bot se le avisa y sale del modo conversación
+  await s.adminTap(`ap:cm:${cid}`); assert.match(s.last().text, /Conversación retomada con Juan/);
+  c = await j(`/api/clients/${cid}/chat`, { token: sup }); assert.match(c.body.open.name, /Telegram 900001/);
+  await j(`/api/clients/${cid}/chat`, { method: "POST", token: sup, body: { text: "Sigo yo desde la web" } });
+  await s.bot.pump();
+  assert.ok(s.out.some((o) => String(o.chat) === "900001" && /tomó desde la web/.test(o.text)));
+  await s.adminSay("hola?"); assert.doesNotMatch(s.last().text, /Enviado a Juan/, "el admin del bot ya no está en la conversación");
+  // Cerrar desde la web: el cliente recibe el aviso y pierde el botón de cancelar
+  assert.equal((await j(`/api/clients/${cid}/chat/close`, { method: "POST", token: sup })).body.closed, true);
+  await s.bot.pump(); assert.match(s.out.filter((o) => o.chat === "111").pop().text, /cerró la conversación/);
+  // Borrar: soporte no puede; el admin sí, y se borra también del chat de Telegram
+  const inMsg = (await s.db.collection("messages").find({ direction: "in" }).toArray())[0];
+  assert.ok(inMsg.tg_client, "se guardó la copia del mensaje del cliente");
+  assert.equal((await j(`/api/messages/${inMsg.id}`, { method: "DELETE", token: sup })).status, 403);
+  assert.equal((await j(`/api/messages/${inMsg.id}`, { method: "DELETE", token: adm })).status, 200);
+  await s.bot.pump(); assert.ok(deleted.some(([chat, id]) => chat === "111" && id === inMsg.tg_client.message_id));
+  const convId = (await s.db.collection("conversations").find({ client_id: cid }).toArray())[0].id;
+  assert.equal((await j(`/api/conversations/${convId}`, { method: "DELETE", token: adm })).status, 200);
+  assert.equal((await s.db.collection("messages").find({ conversation_id: convId }).toArray()).length, 0);
+  // Ficha 360°: perfil, pagos, actividad (abrir/cerrar/borrar) y resumen de mensajes
+  const ov = await j(`/api/clients/${cid}/overview`, { token: sup });
+  assert.equal(ov.status, 200); assert.equal(ov.body.client.name, "Juan");
+  assert.ok(ov.body.activity.some((e) => e.action === "chat_close") && ov.body.activity.some((e) => e.action === "chat_delete"));
+  assert.ok(Array.isArray(ov.body.subscriptions) && Array.isArray(ov.body.payments));
+});
+
+test("bot: «🔐 Acceso web» da un enlace de un solo uso y los códigos/avisos del área de clientes llegan en su idioma", async (t) => {
+  const s = await boot(t, {}, { admins: [] });
+  s.cfg.portalUrl = "https://mivpn.carlosvm.me";
+  await s.say("/start"); await s.say("🔐 Acceso web");
+  assert.match(s.last().text, /Tu cuenta web: https:\/\/mivpn\.carlosvm\.me/); assert.match(s.last().text, /juan@test\.com · @juanvpn · 111/);
+  const [create, open] = s.last().rows.map((r) => r[0]);
+  assert.match(create.url, /^https:\/\/mivpn\.carlosvm\.me\/activar#[\w-]{40,}$/); assert.equal(open.url, "https://mivpn.carlosvm.me");
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  await s.db.collection("outbox").insertOne({ id: "pc1", key: "pcode|x", kind: "portal_code", channel: "telegram", to: "111", lang: "ru", text: "123456", meta: { device: "Chrome · Android" }, client_id: c.id, state: "pending", attempts: 0, createdAt: new Date() });
+  await s.bot.pump();
+  assert.match(s.out.filter((o) => o.chat === "111").pop().text, /Код для входа в личный кабинет: 123456\nУстройство: Chrome · Android/);
 });

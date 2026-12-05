@@ -2,6 +2,7 @@
 //  - Cuando un cliente reporta un pago: mensaje con la captura (si la envió por Telegram) y botones Confirmar / Rechazar.
 //  - Cada hora, si hay pagos sin atender hace más de 30 minutos: un resumen.
 const crypto = require("crypto");
+const { emit } = require("../lib/events");
 
 const STALE_MIN = 30;
 const MODES = { new: "nueva", keep: "mantener suscripción", replace: "nueva (revoca la anterior)" };
@@ -16,7 +17,7 @@ async function whoIs(db, p) {
 
 async function put(db, doc) {
   if (await db.collection("outbox").findOne({ key: doc.key })) return null;
-  try { await db.collection("outbox").insertOne(doc); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
+  try { await db.collection("outbox").insertOne(doc); emit("outbox", { channel: doc.channel }); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
 }
 const base = (key, to, text, extra, now) => ({ id: crypto.randomUUID(), key, kind: "admin", k: 0, channel: "telegram", to: String(to), lang: "es", subject: "", text, sub_id: null, client_id: null, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
 
@@ -119,9 +120,19 @@ async function enqueueChatClosed(db, cfg, client, { now = Date.now() } = {}) {
 }
 
 // El cliente cerró la comunicación: se avisa al admin que la llevaba (y el bot le saca del modo conversación).
-async function enqueueAdminChatClosed(db, cfg, admin, client, { now = Date.now() } = {}) {
-  const doc = base(`adm|chatx|${client.id}|${now}`, admin, `🔚 ${client.name || "El cliente"} cerró la comunicación con soporte. La conversación quedó guardada en el historial.`, { kind: "admin_chat_closed", actions: [{ text: "📜 Ver historial", data: `ap:hl:${client.id}` }], copy_from: null }, now);
+async function enqueueAdminChatClosed(db, cfg, admin, client, { now = Date.now(), text = "" } = {}) {
+  if (!/^\d+$/.test(String(admin))) return null; // la llevaba alguien desde la web: allí lo ve en la bandeja
+  const doc = base(`adm|chatx|${client.id}|${now}`, admin, text || `🔚 ${client.name || "El cliente"} cerró la comunicación con soporte. La conversación quedó guardada en el historial.`, { kind: "admin_chat_closed", actions: [{ text: "📜 Ver historial", data: `ap:hl:${client.id}` }], copy_from: null }, now);
   doc.client_id = client.id;
+  return put(db, doc);
+}
+
+// Avisos de seguridad del área de clientes al Telegram del cliente (el bot los escribe en su idioma):
+// portal_login (entró desde un dispositivo nuevo), portal_locked (bloqueado por intentos), portal_password (contraseña creada/cambiada).
+async function enqueuePortalNotice(db, cfg, client, kind, meta = {}, { now = Date.now() } = {}) {
+  if (!client || !client.telegram_id) return null;
+  const doc = base(`${kind}|${client.id}|${now}`, client.telegram_id, "", { kind, actions: [], copy_from: null, meta: { device: String(meta.device || "").slice(0, 60) } }, now);
+  doc.lang = client.lang || cfg.defaultLocale; doc.client_id = client.id;
   return put(db, doc);
 }
 
@@ -139,4 +150,4 @@ async function enqueueSupportCard(db, cfg, { who, client_id = null, text }, { no
   return out;
 }
 
-module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, SUPPORT_WINDOW_MS, STALE_MIN };
+module.exports = { enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, enqueuePortalNotice, SUPPORT_WINDOW_MS, STALE_MIN };

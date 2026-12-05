@@ -21,6 +21,7 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     payments: (telegram_id) => req("GET", `/api/bot/payments?${qs({ telegram_id })}`),
     qr: (id, telegram_id) => bin(`/api/bot/subscriptions/${encodeURIComponent(id)}/qr?${qs({ telegram_id })}`),
     message: (telegram_id, text, { only_chat, copy_from, tg_msg } = {}) => req("POST", "/api/bot/messages", { telegram_id, text, only_chat, copy_from, tg_msg }),
+    portalLink: (telegram_id) => req("POST", "/api/bot/portal/link", { telegram_id }),
     clientChatClose: (telegram_id) => req("POST", "/api/bot/chats/close", { telegram_id }),
     adminConversations: (by, clientId) => req("GET", `/api/bot/admin/clients/${encodeURIComponent(clientId)}/conversations?${qs({ by })}`),
     adminConversation: (by, id) => req("GET", `/api/bot/admin/conversations/${encodeURIComponent(id)}?${qs({ by })}`),

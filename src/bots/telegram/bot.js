@@ -5,7 +5,7 @@ const { t, norm, LANGS } = require("./strings");
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
 const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
-const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat"];
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web"];
 // Teclado del admin mientras conversa con un cliente (siempre en español, como el resto del modo admin).
 const ADM_CLOSE = "❌ Cerrar comunicación con cliente", ADM_HIST = "📜 Historial de la conversación";
 const ADMIN_CHAT_KB = [[ADM_CLOSE], [ADM_HIST]];
@@ -70,8 +70,8 @@ function createBot({ tg, api, cfg }) {
   const kbRows = (L, p, admin) => {
     const b = (k) => t(L, k);
     const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
-      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")]]
-      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang")]];
+      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web")]]
+      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")]];
     if (admin) rows.push([b("kb_admin")]);
     if (p.chatOpen) rows.unshift([b("kb_endchat")]); // en conversación con soporte: puede cancelarla desde su teclado
     return rows;
@@ -238,6 +238,14 @@ function createBot({ tg, api, cfg }) {
     ? send(chat, t(s.lang, `guide_${os}`), [[btn(t(s.lang, "kb_config"), "m:cfg")], [btn(t(s.lang, "guideBtn"), "sp:guide")]])
     : send(chat, t(s.lang, "guidePick"), ["android", "ios", "windows", "macos"].map((o) => [btn(t(s.lang, `os_${o}`), `gd:${o}`)]));
   const manageScreen = (chat, s) => send(chat, t(s.lang, "manageText"), [[btn(t(s.lang, "manageRenew"), "m:buy")], [btn(t(s.lang, "manageConfig"), "m:cfg")], [btn(t(s.lang, "manageHelp"), "m:help")]]);
+  // «🔐 Acceso web»: enlace de un solo uso para crear o cambiar la contraseña del área de clientes, y cómo entrar.
+  async function webAccess(chat, s, from) {
+    let r;
+    try { r = await api.portalLink(from.id); } catch (e) { if (e.status === 404) return send(chat, t(s.lang, "msgNeedReg")); throw e; }
+    const logins = r.logins.map((x) => (/^\d+$/.test(x) || x.includes("@") ? x : `@${x}`)).join(" · ");
+    return send(chat, t(s.lang, r.has_password ? "webAccessChange" : "webAccessNew", { portal: r.portal_url, logins }),
+      [[{ text: t(s.lang, r.has_password ? "webBtnChange" : "webBtnCreate"), url: r.url }], [{ text: t(s.lang, "webBtnOpen"), url: r.portal_url }]]);
+  }
   const langScreen = (chat, s) => send(chat, t(s.lang, "chooseLang"), [LANGS.map((l) => btn(l.toUpperCase(), `l:${l}`))]);
 
   async function adminMenu(chat, s, from) {
@@ -382,6 +390,7 @@ function createBot({ tg, api, cfg }) {
       case "kb_manage": return manageScreen(chat, s);
       case "kb_register": s.afterReg = null; return startReg(chat, s, from);
       case "kb_lang": return langScreen(chat, s);
+      case "kb_web": return webAccess(chat, s, from);
       case "kb_endchat": { const r = await api.clientChatClose(from.id).catch(() => ({ closed: false })); return menu(chat, s, from, t(s.lang, r.closed ? "chatEnded" : "chatNone")); }
       case "kb_admin": return adminMenu(chat, s, from);
     }
@@ -636,7 +645,8 @@ function createBot({ tg, api, cfg }) {
       try {
         const L = norm(it.lang) || "es";
         let out = null; // mensaje entregado: en conversaciones se guarda para poder borrarlo luego
-        if (it.kind === "admin_chat_closed") {
+        if (it.kind === "tg_delete") { try { await tg.deleteMessage(it.to, it.del); } catch { /* más de 48 h o ya borrado */ } } // borrado pedido desde la web
+        else if (it.kind === "admin_chat_closed") {
           // El cliente cerró: el admin sale del modo conversación y recupera su teclado normal.
           const as = sessions.get(Number(it.to)) || sessions.get(it.to);
           const was = as && as.chat && as.chat.clientId === it.client_id;
@@ -652,6 +662,8 @@ function createBot({ tg, api, cfg }) {
           out = ref(it.to, it.copy_from ? await tg.copyMessage(it.to, it.copy_from.chat_id, it.copy_from.message_id) : await tg.sendMessage(it.to, it.text)); // foto/audio/archivo del admin, o texto
           if (it.hint) await tg.sendMessage(it.to, t(L, "chatHint"), { keyboard: await clientKb(it.to, L) });
         } else if (it.kind === "client_chat_closed") await tg.sendMessage(it.to, t(L, "chatClosed"), { keyboard: await clientKb(it.to, L) });
+        else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
+        else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
           await tg.sendMessage(it.to, it.text);
