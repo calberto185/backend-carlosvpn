@@ -59,6 +59,8 @@ function load(env = process.env) {
     paymentHoldHours: num(env.PAYMENT_HOLD_HOURS, 24), // cuánto tiempo se reserva una orden de pago manual
     // Tienda pública (vpnshop) y panel: direcciones que van en los avisos al admin.
     shopUrl: (httpUrl(env.SHOP_URL) || "https://vpnshop.carlosvm.me").replace(/\/+$/, ""),
+    // index.html de la tienda (contenedor frontend, red interna): el backend le pone título, idioma y metadatos.
+    shopIndexUrl: httpUrl(env.SHOP_INDEX_URL) || "http://frontend:8082/index.html",
     panelUrl: (httpUrl(env.PANEL_URL) || "https://panelvpn.carlosvm.me").replace(/\/+$/, ""),
     // Avisos al admin de pagos por atender, además de Telegram: correo (necesita SMTP) y WhatsApp.
     adminEmails: [...new Set(String(env.ADMIN_EMAIL || "").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(x)))],

@@ -15,6 +15,7 @@ const { messagesRouter } = require("./routes/messages");
 const { portalRouter } = require("./routes/portal");
 const { portalAdminRouter } = require("./routes/portalAdmin");
 const { shopRouter } = require("./routes/shop");
+const { shopAdminRouter } = require("./routes/shopAdmin");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -26,7 +27,9 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
   app.use(subscriptionRouter({ repo, providers, cfg, allow }));
   if (db) {
     app.use(webhooksRouter({ db, cfg, fetchImpl: fetchImpl || fetch })); // antes del parser JSON: firman el cuerpo exacto
-    app.use("/api", express.json({ limit: "20kb" }), attachUser(db, cfg));
+    // JSON pequeño en toda la API; los ajustes de la tienda (textos en 7 idiomas) admiten más.
+    const jsonSmall = express.json({ limit: "20kb" }), jsonShop = express.json({ limit: "300kb" });
+    app.use("/api", (req, res, next) => (req.path === "/shop-admin" ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
@@ -37,7 +40,8 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(messagesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(portalRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(portalAdminRouter({ db, cfg }));
-    app.use(shopRouter({ db, cfg }));
+    app.use(shopRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(shopAdminRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
