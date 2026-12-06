@@ -56,6 +56,10 @@ async function main() {
   await require("./admin/whatsappSettings").apply(db, cfg); // números de admin y si el bot de WhatsApp está activo
   await require("./admin/telegramSettings").apply(db, cfg); // IDs de admins de Telegram y enlace del bot (panel + .env)
   await require("./admin/emailSettings").apply(db, cfg); // servidor SMTP y correos de admins (panel + .env)
+  await db.collection("monitor").createIndex({ id: 1 }, { unique: true });
+  await db.collection("calendar_events").createIndex({ id: 1 }, { unique: true });
+  await require("./monitor/calendar").seed(db); // eventos pendientes iniciales (una sola vez)
+  require("./monitor").startMonitor(db, cfg); // vigilancia y alertas a los admins
   await db.collection("portal_signups").createIndex({ email: 1 });
   await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });

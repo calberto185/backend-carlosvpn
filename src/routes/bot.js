@@ -456,6 +456,12 @@ function botRouter({ db, cfg, fetchImpl }) {
     res.json({ payment: await card(p) });
   }));
 
+  // Latido de procesos de fuera (backup.sh al terminar cada copia): la vigilancia avisa si falla o deja de llegar.
+  r.post("/api/bot/monitor/beat", wrap(async (req, res) => {
+    try { await require("../monitor").beat(db, req.body || {}); } catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
+    res.json({ ok: true });
+  }));
+
   // --- Bot de Telegram: configuración desde el panel (token, admins, soporte) y su estado ---
   r.get("/api/bot/tg/config", wrap(async (_req, res) => { res.json(await tgSettings.botView(db, cfg)); }));
   r.post("/api/bot/tg/state", wrap(async (req, res) => { const st = await tgSettings.setState(db, cfg, req.body || {}); res.json({ ok: true, status: st.status }); }));
