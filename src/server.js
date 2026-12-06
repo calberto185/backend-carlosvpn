@@ -39,6 +39,9 @@ async function main() {
   await seedCountries(db); // catálogo mundial; lo editado no se pisa
   await seedRoles(db); // crea admin/manager/support si faltan y añade pantallas nuevas sin tocar lo editado
   const app = createApp({ repo: createRepo(db), providers: createRegistry(), cfg, db });
+  app.locals.recorder.start(); // guarda el uso de la API cada minuto
+  await db.collection("api_tokens").createIndex({ hash: 1 }, { unique: true });
+  await db.collection("api_stats").createIndex({ id: 1 }, { unique: true });
   startRunner(db, cfg);
   require("./notify/email").startEmailPump(db, cfg, require("./lib/events").bus); // correos al instante
   require("./notify/whatsapp").startWhatsappAdminPump(db, cfg, require("./lib/events").bus); // WhatsApp al admin (CallMeBot), si está configurado
@@ -63,6 +66,9 @@ async function main() {
   await db.collection("campaigns").createIndex({ id: 1 }, { unique: true });
   await db.collection("outbox").createIndex({ campaign_id: 1 }, { sparse: true });
   require("./campaigns").startCampaignRunner(db, cfg); // campañas programadas
+  await db.collection("finance_entries").createIndex({ id: 1 }, { unique: true });
+  await db.collection("finance_entries").createIndex({ date: -1 });
+  require("./finance").startFinanceRunner(db); // gastos fijos y tipos de cambio automáticos
   await db.collection("portal_signups").createIndex({ email: 1 });
   await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
