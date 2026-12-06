@@ -19,6 +19,8 @@ const { shopAdminRouter } = require("./routes/shopAdmin");
 const { whatsappAdminRouter } = require("./routes/whatsappAdmin");
 const { channelsAdminRouter } = require("./routes/channelsAdmin");
 const { monitorRouter } = require("./routes/monitor");
+const { legalRouter } = require("./routes/legal");
+const { campaignsRouter, unsubRouter } = require("./routes/campaigns");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -32,7 +34,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(webhooksRouter({ db, cfg, fetchImpl: fetchImpl || fetch })); // antes del parser JSON: firman el cuerpo exacto
     // JSON pequeño en toda la API; los ajustes de la tienda (textos en 7 idiomas) admiten más.
     const jsonSmall = express.json({ limit: "20kb" }), jsonShop = express.json({ limit: "300kb" });
-    app.use("/api", (req, res, next) => (req.path === "/shop-admin" ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
+    app.use("/api", (req, res, next) => (["/shop-admin", "/legal-admin", "/campaigns"].includes(req.path) || req.path.startsWith("/campaigns/") ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
@@ -41,6 +43,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(paymentsRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(settingsRouter({ db, cfg }));
     app.use(messagesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(unsubRouter({ db, cfg })); // antes del área de clientes (sin sesión ni CSRF: lo protege el token del enlace)
     app.use(portalRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(portalAdminRouter({ db, cfg }));
     app.use(shopRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
@@ -48,6 +51,8 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(whatsappAdminRouter({ db, cfg }));
     app.use(channelsAdminRouter({ db, cfg }));
     app.use(monitorRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(legalRouter({ db, cfg }));
+    app.use(campaignsRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });

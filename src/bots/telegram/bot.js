@@ -99,7 +99,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   async function startReg(chat, s, from) {
     s.reg = {}; s.step = "reg_name";
     const nm = [from.first_name, from.last_name].filter(Boolean).join(" ").trim().slice(0, 100);
-    return send(chat, `${t(s.lang, "regStart")}\n\n${t(s.lang, "askName")}`, nm ? [[btn(t(s.lang, "useName", { name: nm }), "rg:name")]] : undefined);
+    return send(chat, `${t(s.lang, "regStart")}${cfg.termsUrl ? `\n📄 ${cfg.termsUrl}?lang=${s.lang}` : ""}\n\n${t(s.lang, "askName")}`, nm ? [[btn(t(s.lang, "useName", { name: nm }), "rg:name")]] : undefined);
   }
   async function regCountry(chat, s, from) {
     s.step = "reg_country";
@@ -520,6 +520,10 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         if (a === "ok" && s.reg && s.step === "reg_confirm") return regFinish(chat, s, from);
         return menu(chat, s, from);
       }
+      case "mk": { // «No recibir más promociones»
+        try { await api.marketingOptOut(from.id); } catch (e) { console.error("[bot] baja de promociones:", e.message); return send(chat, t(L, "error")); }
+        return send(chat, t(L, "promoOff"));
+      }
       case "qr": return sendConfig(chat, s, from, v);
       case "vp": return myVpn(chat, s, from, { fresh: true });
       case "dv": return devicesScreen(chat, s, from, v);
@@ -690,6 +694,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "portal_access") { if (it.text) await tg.sendMessage(it.to, it.text, { rows: it.url ? [[{ text: t(L, "webBtnOpen"), url: it.url }]] : undefined }); } // datos de la cuenta web enviados por el admin (vacío = ya caducó)
         else if (it.kind === "plain") await tg.sendMessage(it.to, it.text); // prueba desde el panel
+        else if (it.kind === "promo") await tg.sendMessage(it.to, it.text, { rows: it.meta && it.meta.test ? undefined : [[btn(t(L, "promoOffBtn"), "mk:off")]] }); // campaña
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
           await tg.sendMessage(it.to, it.text);

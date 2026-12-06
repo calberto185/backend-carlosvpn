@@ -2,6 +2,10 @@
 // (Tienda → Textos); la tienda recibe estos textos ya combinados con los del admin.
 module.exports = {
   "es": {
+    "footer.terms": "Términos",
+    "footer.privacy": "Privacidad",
+    "footer.refunds": "Reembolsos",
+    "footer.legalBack": "Volver a la tienda",
     "nav.plans": "Planes",
     "nav.cart": "Carrito",
     "nav.account": "Mi cuenta",
@@ -55,6 +59,10 @@ module.exports = {
     "meta.title": "Planes VPN"
   },
   "en": {
+    "footer.terms": "Terms",
+    "footer.privacy": "Privacy",
+    "footer.refunds": "Refunds",
+    "footer.legalBack": "Back to the store",
     "nav.plans": "Plans",
     "nav.cart": "Cart",
     "nav.account": "My account",
@@ -108,6 +116,10 @@ module.exports = {
     "meta.title": "VPN plans"
   },
   "ru": {
+    "footer.terms": "Условия",
+    "footer.privacy": "Конфиденциальность",
+    "footer.refunds": "Возврат средств",
+    "footer.legalBack": "Вернуться в магазин",
     "nav.plans": "Тарифы",
     "nav.cart": "Корзина",
     "nav.account": "Личный кабинет",
@@ -161,6 +173,10 @@ module.exports = {
     "meta.title": "Тарифы VPN"
   },
   "zh": {
+    "footer.terms": "条款",
+    "footer.privacy": "隐私",
+    "footer.refunds": "退款",
+    "footer.legalBack": "返回商店",
     "nav.plans": "套餐",
     "nav.cart": "购物车",
     "nav.account": "我的账户",
@@ -214,6 +230,10 @@ module.exports = {
     "meta.title": "VPN 套餐"
   },
   "ar": {
+    "footer.terms": "الشروط",
+    "footer.privacy": "الخصوصية",
+    "footer.refunds": "الاسترداد",
+    "footer.legalBack": "العودة إلى المتجر",
     "nav.plans": "الباقات",
     "nav.cart": "السلة",
     "nav.account": "حسابي",
@@ -267,6 +287,10 @@ module.exports = {
     "meta.title": "باقات VPN"
   },
   "hi": {
+    "footer.terms": "शर्तें",
+    "footer.privacy": "गोपनीयता",
+    "footer.refunds": "रिफ़ंड",
+    "footer.legalBack": "स्टोर पर वापस",
     "nav.plans": "प्लान",
     "nav.cart": "कार्ट",
     "nav.account": "मेरा खाता",
@@ -320,6 +344,10 @@ module.exports = {
     "meta.title": "VPN प्लान"
   },
   "bn": {
+    "footer.terms": "শর্তাবলি",
+    "footer.privacy": "গোপনীয়তা",
+    "footer.refunds": "ফেরত",
+    "footer.legalBack": "স্টোরে ফিরে যান",
     "nav.plans": "প্ল্যান",
     "nav.cart": "কার্ট",
     "nav.account": "আমার অ্যাকাউন্ট",

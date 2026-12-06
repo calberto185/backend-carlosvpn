@@ -48,12 +48,12 @@ async function main() {
     let c = {};
     try { c = await api.tgConfig(); } catch (e) { console.error("[bot] configuración:", e.message); c = null; }
     const token = (c && c.token) || env.TELEGRAM_BOT_TOKEN || "";
-    return { token, source: c && c.token ? "panel" : token ? "env" : "", admins: [...new Set([...((c && c.admins) || []), ...envAdmins])], support: (c && c.support_url) || envSupport, ok: !!c };
+    return { token, source: c && c.token ? "panel" : token ? "env" : "", admins: [...new Set([...((c && c.admins) || []), ...envAdmins])], support: (c && c.support_url) || envSupport, terms: (c && c.terms_url) || "", ok: !!c };
   }
   async function start() {
     const my = ++gen;
     const conf = await loadConf();
-    const key = JSON.stringify([conf.token, conf.admins, conf.support]);
+    const key = JSON.stringify([conf.token, conf.admins, conf.support, conf.terms]);
     if (cur && cur.key === key) return;
     cur = null;
     if (!conf.token) { report({ status: "off", error: "Falta el token del bot (ponlo en el panel → Telegram)" }); console.log("[bot] sin token: esperando a que se configure en el panel"); return; }
@@ -62,7 +62,7 @@ async function main() {
     try { me = await tg.call("getMe"); }
     catch (e) { report({ status: "error", source: conf.source, error: e.code === 401 || e.code === 404 ? "Token inválido o revocado: revísalo en @BotFather" : e.message }); console.error("[bot] getMe:", e.message); if (e.code === 401 || e.code === 404) cur = { key, tg: null, bot: null, gen: my, broken: true }; return; } // token malo: no se reintenta hasta que cambie
     await tg.call("deleteWebhook", { drop_pending_updates: false }).catch(() => {}); // long polling no convive con un webhook
-    const bot = createBot({ tg, api, cfg: { brandName: env.BRAND_NAME || "Carlos VPN", brandNameRu: env.BRAND_NAME_RU || "КарлосВПН", supportUrl: conf.support, defaultLang: norm(env.DEFAULT_LOCALE) || "es", adminIds: conf.admins } });
+    const bot = createBot({ tg, api, cfg: { brandName: env.BRAND_NAME || "Carlos VPN", brandNameRu: env.BRAND_NAME_RU || "КарлосВПН", supportUrl: conf.support, termsUrl: conf.terms, defaultLang: norm(env.DEFAULT_LOCALE) || "es", adminIds: conf.admins } });
     if (my !== gen) return; // llegó otra configuración mientras tanto
     cur = { key, tg, bot, gen: my };
     console.log(`[bot] @${me.username} en marcha (token del ${conf.source === "panel" ? "panel" : ".env"})`);
