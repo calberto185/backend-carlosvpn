@@ -73,6 +73,11 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
 
   // Lo que recibe la tienda
   const c = (await s.call("/api/shop/config?lang=es")).json;
+  assert.equal(c.contact_email, "", "sin correo de contacto por defecto");
+  assert.equal((await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: { contact: { email: "no-es-correo" } } })).status, 400);
+  await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: { contact: { whatsapp: true, telegram: false, email: "Soporte@CarlosVM.me" } } });
+  const cc = (await s.call("/api/shop/config?lang=es&x=1")).json;
+  assert.equal(cc.contact_email, "soporte@carlosvm.me"); assert.equal(cc.bot_url, "", "Telegram desactivado en el botón de contacto");
   assert.equal(c.brand, "SVION"); assert.equal(c.lang, "es"); assert.deepEqual(c.languages, { enabled: ["es", "ru"], default: "ru" });
   assert.equal(c.strings["hero.title"], "La VPN que sí funciona"); assert.equal(c.theme.radius, "xl"); assert.match(c.font_stack, /ui-rounded/);
   assert.equal(c.sections.how, false); assert.equal(c.logo_url, lg.json.assets.logo.url);

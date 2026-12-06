@@ -280,11 +280,11 @@ async function referralInfo(db, cfg, clientId, { lang = "es" } = {}) {
   const invited = await C(db, "clients").find({ referred_by: clientId }).toArray();
   const rewards = await C(db, "referrals").find({ referrer_id: clientId }).toArray();
   const tg = String(cfg.botUrl || "").replace(/\/+$/, "");
-  const wa = await require("../admin/whatsappSettings").waLink(db, lang).catch(() => null);
+  const wa = await require("../admin/whatsappSettings").waLink(db, lang, { ref: code }).catch(() => null);
   const shop = String(cfg.shopUrl || "").replace(/\/+$/, "");
   return {
     enabled: s.enabled, code, invitee_value: s.invitee_value, referrer_days: s.referrer_days,
-    links: { telegram: tg ? `${tg}?start=ref_${code}` : null, whatsapp: wa ? wa.replace(/text=[^&]*/, `text=${encodeURIComponent(`Hola ref_${code}`)}`) : null, shop: shop ? `${shop}/?ref=${code}` : null },
+    links: { telegram: tg ? `${tg}?start=ref_${code}` : null, whatsapp: wa || null, shop: shop ? `${shop}/?ref=${code}` : null },
     invited: invited.length, converted: rewards.length, days_earned: rewards.reduce((a, r) => a + (r.days || 0), 0), credit_days: (c && c.ref_credit_days) || 0,
   };
 }

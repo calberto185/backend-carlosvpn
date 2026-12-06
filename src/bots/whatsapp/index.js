@@ -49,7 +49,7 @@ async function main() {
     try { if (c.adapter && c.adapter.stop) await c.adapter.stop(); } catch (e) { log.error("[wa] parar:", e.message); }
   }
   async function start(conf) {
-    const transport = createTransport({ defaultLang: baseCfg.defaultLang, log });
+    const transport = createTransport({ defaultLang: baseCfg.defaultLang, log, greetings: conf.greetings || [] });
     // API oficial: una promoción solo puede ir dentro de la ventana de 24 h (fuera de ella haría falta una plantilla de
     // marketing aprobada); las que no caben se descartan con el motivo, sin intentar.
     const botApi = conf.provider !== "cloud" ? api : { ...api, claim: async (ch, n) => {

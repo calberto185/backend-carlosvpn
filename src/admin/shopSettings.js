@@ -36,6 +36,7 @@ const DEFAULTS = () => ({
   texts: {},
   meta: { title: {}, description: {}, keywords: {}, index: true },
   sections: { features: true, how: true, methods: true },
+  contact: { whatsapp: true, telegram: true, email: "" },
   plans: {},
   assets: {},
 });
@@ -48,7 +49,7 @@ async function get(db, { fresh = false } = {}) {
   const d = DEFAULTS();
   const value = doc ? {
     ...d, ...pick(doc, Object.keys(d)), theme: { ...d.theme, ...(doc.theme || {}) }, languages: { ...d.languages, ...(doc.languages || {}) },
-    meta: { ...d.meta, ...(doc.meta || {}) }, sections: { ...d.sections, ...(doc.sections || {}) },
+    meta: { ...d.meta, ...(doc.meta || {}) }, sections: { ...d.sections, ...(doc.sections || {}) }, contact: { ...d.contact, ...(doc.contact || {}) },
   } : d;
   cache.set(db, { at: Date.now(), value });
   return value;
@@ -101,6 +102,11 @@ async function save(db, input, { by = null } = {}) {
   if (b.meta !== undefined) {
     const m = b.meta || {};
     set.meta = { title: perLang(m.title, 70, "Título"), description: perLang(m.description, 300, "Descripción"), keywords: perLang(m.keywords, 200, "Palabras clave"), index: m.index !== false };
+  }
+  if (b.contact !== undefined) {
+    const c = b.contact || {}, email = str(c.email, 120, "Correo de contacto").toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw err("Correo de contacto inválido");
+    set.contact = { whatsapp: c.whatsapp !== false, telegram: c.telegram !== false, email };
   }
   if (b.sections !== undefined) set.sections = { features: b.sections.features !== false, how: b.sections.how !== false, methods: b.sections.methods !== false };
   if (b.plans !== undefined) {

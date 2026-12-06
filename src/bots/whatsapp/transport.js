@@ -29,7 +29,10 @@ function langOf(digits, fallback) {
 }
 const num = (n) => KEYCAP[n] || `${n}.`;
 
-function createTransport({ adapter = null, getSession = () => null, defaultLang = "es", log = console } = {}) {
+// Frase comparada sin mayúsculas, signos ni espacios: «Hola, quiero información…» = «hola quiero informacion».
+const plain = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
+function createTransport({ adapter = null, getSession = () => null, defaultLang = "es", log = console, greetings = [] } = {}) {
+  const starts = new Set(greetings.map(plain).filter((x) => x.length >= 2));
   const opts = new Map(); // chat -> { list: [{ type: "cb"|"text", value }], at }
   const queues = new Map(); // chat -> promesa (los mensajes de una misma persona se procesan en orden)
   let seq = 1;
@@ -102,9 +105,9 @@ function createTransport({ adapter = null, getSession = () => null, defaultLang 
       const hash = needsHash(chat) || !!(cur && cur.hash);
       const m = /^(#?)(\d{1,2})$/.exec(text);
       if (m && cur && (!hash || m[1])) { const u = pick(Number(m[2])); if (u) return u; }
-      const rm = /(?:^|\s)ref[_\s:-]?([A-Za-z0-9]{4,12})\b/i.exec(text); // «Hola ref_ABC123» del enlace de invitación
+      const rm = /(?:^|[\s(])ref[_\s:-]?([A-Za-z0-9]{4,12})\b/i.exec(text); // «Hola ref_ABC123» del enlace de invitación
       if (!hash && rm) return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text: `/start ref_${rm[1]}` } };
-      if (!hash && GREET.test(text)) return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text: "/start" } };
+      if (!hash && (GREET.test(text) || starts.has(plain(text)))) return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text: "/start" } };
       return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text } };
     }
     const md = ev.media, caption = String(md.caption || "").trim();

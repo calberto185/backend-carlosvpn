@@ -13,7 +13,7 @@ const PROVIDERS = ["qr", "cloud"];
 const DEFAULT_API = "v25.0"; // Graph API (disponible hasta julio de 2028); se cambia desde el panel
 const SECRETS = ["access_token", "app_secret"];
 const digits = (v) => String(v || "").replace(/\D/g, "");
-const EMPTY = { enabled: false, provider: "qr", admins: [], cloud: { phone_number_id: "", waba_id: "", verify_token: "", template_name: "", template_lang: "es", api_version: DEFAULT_API, access_token: "", app_secret: "" } };
+const EMPTY = { enabled: false, provider: "qr", admins: [], greeting: {}, cloud: { phone_number_id: "", waba_id: "", verify_token: "", template_name: "", template_lang: "es", api_version: DEFAULT_API, access_token: "", app_secret: "" } };
 
 async function raw(db) {
   const d = await db.collection("settings").findOne({ id: ID });
@@ -25,7 +25,7 @@ const open = (cfg, v) => { if (!v) return ""; try { return decrypt(v, cfg.encryp
 async function adminView(db) {
   const s = await raw(db);
   const { access_token, app_secret, ...cloud } = s.cloud;
-  return { enabled: !!s.enabled, provider: s.provider, admins: s.admins, cloud: { ...cloud, has_access_token: !!access_token, has_app_secret: !!app_secret }, updatedAt: s.updatedAt || null };
+  return { enabled: !!s.enabled, provider: s.provider, admins: s.admins, greeting: s.greeting || {}, greeting_defaults: GREETING, cloud: { ...cloud, has_access_token: !!access_token, has_app_secret: !!app_secret }, updatedAt: s.updatedAt || null };
 }
 // Vista para el proceso del bot (clave de servicio): con el token descifrado.
 async function botView(db, cfg) {
@@ -33,7 +33,8 @@ async function botView(db, cfg) {
   const admins = [...new Set([...(s.admins || []), ...(cfg._envAdminWhatsapp || cfg.adminWhatsapp || []).map(digits)])].filter(Boolean); // los del panel y los del .env
   let support_url = cfg.supportUrl || "";
   try { support_url = general.effective(cfg, await general.getGeneral(db)).supportUrl || support_url; } catch { /* el del .env */ }
-  return { enabled: !!s.enabled, provider: s.provider, admins, support_url, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms`,
+  const greetings = [...new Set([...Object.values(GREETING), ...Object.values(s.greeting || {})])];
+  return { greetings, enabled: !!s.enabled, provider: s.provider, admins, support_url, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms`,
     cloud: { phone_number_id: s.cloud.phone_number_id, access_token: open(cfg, s.cloud.access_token), template_name: s.cloud.template_name, template_lang: s.cloud.template_lang, api_version: s.cloud.api_version || DEFAULT_API } };
 }
 // Para el webhook de Meta.
@@ -50,8 +51,21 @@ function applyTo(cfg, s) {
 }
 async function apply(db, cfg) { applyTo(cfg, await raw(db)); }
 
+// Primer mensaje del enlace wa.me (tienda, panel, invitaciones). El bot lo reconoce y responde con el menú.
+const GREETING = {"es": "Hola, quiero información sobre el servicio VPN", "en": "Hello, I'd like information about the VPN service", "ru": "Здравствуйте, хочу узнать о VPN-сервисе", "zh": "您好，我想了解 VPN 服务", "ar": "مرحبًا، أريد معلومات عن خدمة VPN", "hi": "नमस्ते, मुझे VPN सेवा के बारे में जानकारी चाहिए", "bn": "হ্যালো, আমি VPN সেবা সম্পর্কে জানতে চাই"};
+const greetingFor = (s, lang) => ((s && s.greeting) || {})[lang] || GREETING[lang] || GREETING.es;
 function clean(cur, b) {
   const out = { ...cur, cloud: { ...cur.cloud } };
+  if (b.greeting !== undefined) {
+    const g = {};
+    for (const [l, v] of Object.entries(b.greeting || {})) {
+      if (!Object.keys(GREETING).includes(l)) continue;
+      const t = String(v || "").trim().replace(/\s+/g, " ");
+      if (t.length > 120) throw err("Mensaje inicial: máximo 120 caracteres");
+      if (t && t !== GREETING[l]) g[l] = t;
+    }
+    out.greeting = g;
+  }
   if (b.enabled !== undefined) out.enabled = b.enabled === true;
   if (b.provider !== undefined) { if (!PROVIDERS.includes(b.provider)) throw err("provider debe ser qr o cloud"); out.provider = b.provider; }
   if (b.admins !== undefined) {
@@ -117,13 +131,14 @@ async function rememberNumber(db, me) {
   const cur = await db.collection("settings").findOne({ id: ID });
   if (cur && cur.public_number !== n) await db.collection("settings").updateOne({ id: ID }, { $set: { public_number: n } });
 }
-const HELLO = { es: "Hola", en: "Hello", ru: "Привет", zh: "你好", ar: "مرحبا", hi: "नमस्ते", bn: "হ্যালো" };
-// Enlace para que un cliente abra el chat con el bot con «Hola» ya escrito (el bot responde con el menú). null si está apagado.
-async function waLink(db, lang = "es") {
+// Enlace para que un cliente abra el chat con el bot con el mensaje inicial ya escrito (el bot responde con el menú).
+// ref: código de invitación (va al final; el bot lo reconoce). null si el bot está apagado.
+async function waLink(db, lang = "es", { ref } = {}) {
   const s = await db.collection("settings").findOne({ id: ID });
   if (!s || !s.enabled) return null;
   const n = (state.me && state.me.id) || s.public_number || "";
-  return n ? `https://wa.me/${n}?text=${encodeURIComponent(HELLO[lang] || HELLO.es)}` : null;
+  const text = greetingFor(s, lang) + (ref ? ` (ref_${ref})` : "");
+  return n ? `https://wa.me/${n}?text=${encodeURIComponent(text)}` : null;
 }
 
-module.exports = { rememberNumber, waLink, adminView, botView, webhookSecrets, save, apply, applyTo, setState, getState, resetState, PROVIDERS, DEFAULT_API, ID };
+module.exports = { GREETING, greetingFor, rememberNumber, waLink, adminView, botView, webhookSecrets, save, apply, applyTo, setState, getState, resetState, PROVIDERS, DEFAULT_API, ID };

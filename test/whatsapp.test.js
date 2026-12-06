@@ -171,3 +171,26 @@ test("API oficial: fuera de la ventana de 24 h usa la plantilla; sin plantilla n
   const c2 = createCloud({ phoneId: "123", token: "tok", window: async () => false, fetchImpl });
   await assert.rejects(c2.sendText("51911111111", "x"), (e) => e.blocked === true);
 });
+
+test("WhatsApp: el mensaje inicial configurado (y el código de invitación) abren el menú", async () => {
+  const seen = [];
+  const T = createTransport({ adapter: { sendText: async () => ({}) }, defaultLang: "es", greetings: ["Hola, quiero información sobre el servicio VPN"], log: { error() {}, log() {} } });
+  T.onUpdate = async (u) => { seen.push(u.message.text); };
+  await T.handle({ from: "51900000001", name: "Ana", text: "hola quiero informacion sobre el servicio vpn!" });
+  await T.handle({ from: "51900000001", name: "Ana", text: "Hola, quiero información sobre el servicio VPN (ref_ABC123)" });
+  await T.handle({ from: "51900000001", name: "Ana", text: "Tengo un problema con la app" });
+  assert.deepEqual(seen, ["/start", "/start ref_ABC123", "Tengo un problema con la app"]);
+});
+
+test("WhatsApp: mensaje inicial editable desde el panel, con texto por defecto y enlace con referido", async () => {
+  const wa = require("../src/admin/whatsappSettings");
+  const db = memDb();
+  const cfg = { encryptionKey: "ab".repeat(32), shopUrl: "https://vpnshop.carlosvm.me", adminWhatsapp: [] };
+  await wa.save(db, cfg, { enabled: true, provider: "qr", greeting: { es: "Buenas, deseo contratar el VPN", ru: "" } });
+  await db.collection("settings").updateOne({ id: "whatsapp" }, { $set: { public_number: "51937502770" } });
+  assert.equal(await wa.waLink(db, "es"), `https://wa.me/51937502770?text=${encodeURIComponent("Buenas, deseo contratar el VPN")}`);
+  assert.equal(await wa.waLink(db, "ru"), `https://wa.me/51937502770?text=${encodeURIComponent(wa.GREETING.ru)}`, "vacío = texto por defecto");
+  assert.match(await wa.waLink(db, "es", { ref: "ABC123" }), /ref_ABC123/);
+  assert.ok((await wa.botView(db, cfg)).greetings.includes("Buenas, deseo contratar el VPN"), "el bot lo reconoce");
+  assert.equal((await wa.save(db, cfg, { greeting: { es: "x".repeat(121) } }).catch((e) => e)).code, "VALIDATION");
+});

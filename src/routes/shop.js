@@ -55,7 +55,8 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
       logo_url: shopSettings.assetUrl(s, "logo"), favicon_url: shopSettings.assetUrl(s, "favicon"),
       sections: s.sections, strings: shopSettings.stringsFor(s, lang),
       meta: { title: s.meta.title[lang] || "", description: s.meta.description[lang] || "" },
-      support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "", wa_url: await require("../admin/whatsappSettings").waLink(db, lang), portal_url: portalFor(cfg, hostOf(req)),
+      support_url: eff.supportUrl || "", bot_url: s.contact.telegram ? cfg.botUrl || "" : "", wa_url: s.contact.whatsapp ? await require("../admin/whatsappSettings").waLink(db, lang) : null,
+      contact_email: s.contact.email || "", portal_url: portalFor(cfg, hostOf(req)),
       country_hint: /^[A-Z]{2}$/.test(geo) && geo !== "XX" ? geo : null,
     };
   }
