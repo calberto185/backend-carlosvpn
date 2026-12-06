@@ -102,6 +102,8 @@ function createTransport({ adapter = null, getSession = () => null, defaultLang 
       const hash = needsHash(chat) || !!(cur && cur.hash);
       const m = /^(#?)(\d{1,2})$/.exec(text);
       if (m && cur && (!hash || m[1])) { const u = pick(Number(m[2])); if (u) return u; }
+      const rm = /(?:^|\s)ref[_\s:-]?([A-Za-z0-9]{4,12})\b/i.exec(text); // «Hola ref_ABC123» del enlace de invitación
+      if (!hash && rm) return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text: `/start ref_${rm[1]}` } };
       if (!hash && GREET.test(text)) return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text: "/start" } };
       return { update_id: id, message: { message_id: id, chat: { id: chat, type: "private" }, from, text } };
     }

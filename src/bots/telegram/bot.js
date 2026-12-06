@@ -5,7 +5,7 @@ const { t, norm, LANGS } = require("./strings");
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
 const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
-const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web"];
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web", "kb_invite"];
 // Teclado del admin mientras conversa con un cliente (siempre en español, como el resto del modo admin).
 const ADM_CLOSE = "❌ Cerrar comunicación con cliente", ADM_HIST = "📜 Historial de la conversación";
 const ADMIN_CHAT_KB = [[ADM_CLOSE], [ADM_HIST]];
@@ -28,7 +28,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     if (!s || Date.now() - s.ts > TTL_MS) { s = { lang: norm(from && from.language_code) || cfg.defaultLang || "es", ts: Date.now(), ...(from && from.phone ? { phone: from.phone } : {}) }; sessions.set(chat, s); }
     s.ts = Date.now(); return s;
   };
-  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country", "chat", "phone", "prof"].includes(k)) delete s[k]; }; // "chat": conversación del admin con un cliente
+  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country", "chat", "phone", "prof", "coupon", "refCode"].includes(k)) delete s[k]; }; // "chat": conversación del admin con un cliente
   const btn = (text, data) => ({ text, callback_data: data });
   const labelMap = new Map(); for (const l of LANGS) for (const k of KB_KEYS) labelMap.set(t(l, k), k);
   let allCache = null;
@@ -73,8 +73,8 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   const kbRows = (L, p, admin) => {
     const b = (k) => t(L, k);
     const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
-      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web")]]
-      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")]];
+      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web"), b("kb_invite")]]
+      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")], [b("kb_invite")]];
     if (admin) rows.push([b("kb_admin")]);
     if (p.chatOpen) rows.unshift([b("kb_endchat")]); // en conversación con soporte: puede cancelarla desde su teclado
     return rows;
@@ -140,7 +140,8 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   async function regFinish(chat, s, from) {
     const r = s.reg, after = s.afterReg;
     try {
-      await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true });
+      await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true, ref: s.refCode || undefined });
+      delete s.refCode;
     } catch (e) {
       // Ese correo ya es de otro cliente: se pide otro (o seguir sin correo) y se vuelve al resumen.
       if (e.status === 409 && e.body && e.body.field === "email") {
@@ -232,7 +233,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   // «Contactar a soporte» ya no abre el chat directo: primero el bot le manda a soporte la ficha del cliente
   // (cuenta, plan, estado, consumo, dispositivos, pagos) y luego le da al cliente el enlace para escribir.
   const supportScreen = (chat, s) => send(chat, t(s.lang, "supportText", { support: "" }),
-    [[btn(t(s.lang, "guideBtn"), "sp:guide")], ...(cfg.supportUrl ? [[btn(t(s.lang, "supportBtn"), "sp:ct")]] : []), ...((cfg.adminIds || []).length ? [[btn(t(s.lang, "supportMsg"), "sp:msg")]] : [])]);
+    [[btn(t(s.lang, "faqBtn"), "fq:list")], [btn(t(s.lang, "guideBtn"), "sp:guide")], ...(cfg.supportUrl ? [[btn(t(s.lang, "supportBtn"), "sp:ct")]] : []), ...((cfg.adminIds || []).length ? [[btn(t(s.lang, "supportMsg"), "sp:msg")]] : [])]);
   async function contactSupport(chat, s, from) {
     let ok = false;
     try { ok = (await api.supportContact({ telegram_id: from.id, telegram_username: from.username || "", name: [from.first_name, from.last_name].filter(Boolean).join(" ") })).notified > 0; }
@@ -315,6 +316,16 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     const c = s.chat;
     if (text === ADM_CLOSE || /^\/(cancel|cerrar|close)\b/i.test(text)) return closeChat(chat, s, from);
     if (text === ADM_HIST) return conversationScreen(chat, s, from, c.convId);
+    // Respuestas rápidas: /atajos las lista; /atajo envía la plantilla (en el idioma del cliente y con su nombre).
+    if (/^\/atajos\b/i.test(text)) {
+      const { replies } = await api.quickReplies().catch(() => ({ replies: [] }));
+      return tg.sendMessage(chat, replies.length ? `⚡ Respuestas rápidas:\n${replies.map((x) => `/${x.shortcut} — ${x.title}`).join("\n")}` : "⚡ Aún no hay respuestas rápidas: créalas en el panel → Respuestas rápidas.", { keyboard: ADMIN_CHAT_KB });
+    }
+    const qm = /^\/([a-z0-9_]{2,24})$/i.exec(text);
+    if (qm && !/^(cancel|cerrar|close|start|menu|admin)$/i.test(qm[1])) {
+      const q = await api.quickReply(qm[1].toLowerCase(), c.clientId).catch(() => null);
+      if (q && q.text) text = q.text;
+    }
     if (labelMap.get(text) || text.startsWith("/")) return tg.sendMessage(chat, `Estás en conversación con ${c.name}: lo que escribas le llega a él. Ciérrala con «${ADM_CLOSE}» para usar el menú.`, { keyboard: ADMIN_CHAT_KB });
     const copy_from = m.text === undefined ? { chat_id: chat, message_id: m.message_id } : null; // foto, audio, archivo… se copia tal cual
     let r;
@@ -398,6 +409,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       case "kb_web": return webAccess(chat, s, from);
       case "kb_endchat": { const r = await api.clientChatClose(from.id).catch(() => ({ closed: false })); return menu(chat, s, from, t(s.lang, r.closed ? "chatEnded" : "chatNone")); }
       case "kb_admin": return adminMenu(chat, s, from);
+      case "kb_invite": return inviteScreen(chat, s, from);
     }
   }
 
@@ -424,6 +436,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     if (!cat.methods.length) { s.step = null; return noMethodsScreen(chat, s, cat.country); } // sin métodos de pago no tiene sentido elegir plan
     s.cat = cat; s.step = "plan";
     const rows = cat.plans.map((p) => [btn(`${p.name} — ${money(p.price)}`, `p:${p.id}`)]);
+    rows.push([btn(s.coupon ? t(s.lang, "couponActive", { code: s.coupon.code, off: s.coupon.label }) : t(s.lang, "haveCoupon"), "cp:ask")]);
     rows.push([btn(t(s.lang, "changeCountry", { country: `${flag(cat.country.code)} ${cat.country.name}` }), "m:buy2")], backRow(s.lang));
     return send(chat, t(s.lang, "stepPlan", { country: `${flag(cat.country.code)} ${cat.country.name}` }), rows);
   }
@@ -431,9 +444,14 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   async function createOrder(chat, s, from) {
     const body = { dedupe: true, plan_id: s.plan, country: s.country, method_id: s.method, lang: s.lang, source: "telegram", client: { name: [from.first_name, from.last_name].filter(Boolean).join(" ") || from.username || "Telegram", telegram_id: from.id, telegram_username: from.username || "" } };
     if (s.mode && s.mode !== "new") { body.renew_mode = s.mode; body.subscription_id = s.subId; } else if (s.mode === "new") body.renew_mode = "new";
-    const { order } = await api.createOrder(body);
+    if (s.coupon) body.coupon = s.coupon.code;
+    let order;
+    try { ({ order } = await api.createOrder(body)); }
+    catch (e) { if (e.status === 400 && s.coupon) { const c = s.coupon; delete s.coupon; return send(chat, t(s.lang, "couponBad", { reason: e.message || c.code }), [[btn(t(s.lang, "buy"), "m:buy")], backRow(s.lang)]); } throw e; }
+    delete s.coupon;
     s.orderId = order.id; s.step = null;
     const L = s.lang, lines = [t(L, "stepPay"), "", t(L, "payStep1", { amount: money({ amount: order.amount, currency: order.currency }), method: order.method.name })];
+    if (order.discount) lines.push(t(L, "discountLine", { off: money({ amount: order.discount.off, currency: order.currency }), why: t(L, `why_${order.discount.origin}`) }));
     for (const [k, v] of Object.entries(order.method.details || {})) if (v) lines.push(`   ${k}: ${v}`);
     if (order.method.instructions) lines.push("", order.method.instructions);
     lines.push("", order.automatic && order.payment_url ? "" : t(L, "payStep2"));
@@ -452,6 +470,16 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     if (!usable.length) { s.mode = "new"; return createOrder(chat, s, from); }
     s.step = "mode";
     return send(chat, t(s.lang, "chooseMode"), [[btn(t(s.lang, "modeKeep"), "r:keep")], [btn(t(s.lang, "modeReplace"), "r:replace")], [btn(t(s.lang, "modeNew"), "r:new")], backRow(s.lang)]);
+  }
+
+  // «Invita y gana»: su código, sus enlaces y cómo le va.
+  async function inviteScreen(chat, s, from) {
+    const p = await profile(s, from);
+    if (!p.registered) { s.afterReg = null; return startReg(chat, s, from); }
+    const r = await api.referral(from.id, s.lang);
+    if (!r.enabled) return send(chat, t(s.lang, "inviteOff"), [backRow(s.lang)]);
+    const links = [r.links.telegram && `✈️ ${r.links.telegram}`, r.links.whatsapp && `🟢 ${r.links.whatsapp}`, r.links.shop && `🌐 ${r.links.shop}`].filter(Boolean).join("\n");
+    return send(chat, t(s.lang, "inviteText", { off: r.invitee_value, days: r.referrer_days, code: r.code, links, invited: r.invited, converted: r.converted, earned: r.days_earned, credit: r.credit_days ? t(s.lang, "inviteCredit", { days: r.credit_days }) : "" }), [backRow(s.lang)]);
   }
 
   async function mySubs(chat, s, from) {
@@ -549,6 +577,14 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         if (s.subs.length === 1) { s.subId = s.subs[0].id; return createOrder(chat, s, from); }
         return send(chat, t(L, "chooseSub"), [...s.subs.map((x) => [btn(`${x.label || x.plan_name || x.id.slice(0, 6)} · ${day(x.expires_at)}`, `s:${x.id}`)]), backRow(L)]);
       case "s": if (!s.mode) return menu(chat, s, from); s.subId = v; return createOrder(chat, s, from);
+      case "fq": {
+        const { faq } = await api.faq(s.lang).catch(() => ({ faq: [] }));
+        if (!faq.length) return send(chat, t(L, "faqNone"), [backRow(L)]);
+        if (v === "list") return send(chat, t(L, "faqTitle"), [...faq.slice(0, 20).map((f, i) => [btn(`❓ ${f.q}`.slice(0, 60), `fq:${i}`)]), backRow(L)]);
+        const f = faq[Number(v)]; if (!f) return menu(chat, s, from);
+        return send(chat, `❓ ${f.q}\n\n${f.a}`, [[btn(t(L, "faqMore"), "fq:list")], backRow(L)]);
+      }
+      case "cp": s.step = "coupon"; return send(chat, t(L, "askCoupon"), [[btn(t(L, "backPlans"), "m:buy")]]);
       case "paid": s.orderId = v; s.step = "ref"; return send(chat, t(L, "sendRef"), [backRow(L)]);
       case "st": return orderStatus(chat, s, v);
       case "ln": {
@@ -577,6 +613,14 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       if (/^\/admin\b/.test(text)) return adminMenu(chat, s, from);
     }
     // Viene del portal web («Regístrate con Telegram»): si ya está registrado, su enlace para crear la clave; si no, primero el registro.
+    // Enlace de invitación (t.me/bot?start=ref_CODIGO o «Hola ref_CODIGO» en WhatsApp).
+    const refm = /^\/start\s+ref_([A-Za-z0-9]{4,12})\b/.exec(text);
+    if (refm) {
+      s.refCode = refm[1].toUpperCase();
+      const p = await profile(s, from);
+      if (p.registered) { try { const r = await api.refAttach(from.id, s.refCode); if (r.ok) await send(chat, t(s.lang, "refWelcome", { name: r.referrer || "" })); } catch { /* */ } delete s.refCode; }
+      return menu(chat, s, from);
+    }
     if (/^\/start\s+web\b/.test(text)) {
       const p = await profile(s, from);
       if (!p.registered) { s.afterReg = "web"; return startReg(chat, s, from); }
@@ -609,6 +653,15 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       const ph = String((m.contact && m.contact.phone_number) || text).replace(/[^\d+]/g, "");
       if (!PHONE.test(ph)) return send(chat, t(L, "badPhone"));
       s.reg.phone = ph.startsWith("+") ? ph : `+${ph}`; return regSummary(chat, s);
+    }
+    if (s.step === "coupon") {
+      const code = text.trim().toUpperCase().slice(0, 24); s.step = "plan";
+      try {
+        const c = await api.checkCoupon(from.id, code, s.plan);
+        s.coupon = { code: c.code, label: c.kind === "percent" ? `${c.value}%` : money({ amount: c.value, currency: c.currency }) };
+        await send(chat, t(L, "couponOk", { code: c.code, off: s.coupon.label }));
+      } catch (e) { await send(chat, t(L, "couponBad", { reason: (e.body && e.body.message) || code })); }
+      return s.country ? showPlans(chat, s, from) : startBuy(chat, s, from);
     }
     if (s.step === "ref" && s.orderId) {
       let ref = text, evidence_msg;

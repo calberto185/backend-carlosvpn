@@ -7,7 +7,7 @@ const { CODE_RE } = require("../admin/countries");
 const err = (m) => Object.assign(new Error(m), { code: "VALIDATION" });
 const ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const MANUAL_TYPES = ["bank_transfer", "card", "mobile_wallet", "cash", "crypto_wallet", "binance_pay", "bybit_pay", "sbp", "other"];
-const GATEWAY_TYPES = ["nowpayments", "cryptobot"];
+const GATEWAY_TYPES = ["nowpayments", "cryptobot", "cryptomus", "binancepay", "mercadopago"];
 const TYPES = [...MANUAL_TYPES, ...GATEWAY_TYPES];
 const isGateway = (type) => GATEWAY_TYPES.includes(type);
 
@@ -15,6 +15,9 @@ const isGateway = (type) => GATEWAY_TYPES.includes(type);
 function gatewayReady(cfg, type) {
   if (type === "nowpayments") return !!(cfg.nowpayments && cfg.nowpayments.apiKey && cfg.nowpayments.ipnSecret);
   if (type === "cryptobot") return !!(cfg.cryptobot && cfg.cryptobot.token);
+  if (type === "cryptomus") return !!(cfg.cryptomus && cfg.cryptomus.merchant && cfg.cryptomus.apiKey);
+  if (type === "binancepay") return !!(cfg.binancepay && cfg.binancepay.apiKey && cfg.binancepay.secret);
+  if (type === "mercadopago") return !!(cfg.mercadopago && cfg.mercadopago.accessToken);
   return true;
 }
 

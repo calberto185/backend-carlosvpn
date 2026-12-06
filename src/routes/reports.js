@@ -26,16 +26,16 @@ function reportsRouter({ db, cfg }) {
   }));
   r.post("/api/reports/run", requirePerm("reports", "view"), wrap(async (req, res) => {
     const b = req.body || {}; if (!(await canSource(req, res, b.source))) return;
-    let out; try { out = await rep.run(db, cfg, b, { lang: langOf(req) }); } catch (e) { if (fail(res, e)) return; throw e; }
+    let out; try { out = await rep.run(db, cfg, b, { lang: langOf(req), user: { id: req.user.id, role: req.user.role } }); } catch (e) { if (fail(res, e)) return; throw e; }
     res.json({ ...out, rows: out.rows.slice(0, rep.PREVIEW), preview: Math.min(rep.PREVIEW, out.rows.length), in_file: out.rows.length });
   }));
   r.post("/api/reports/values", requirePerm("reports", "view"), wrap(async (req, res) => {
     const b = req.body || {}; if (!(await canSource(req, res, b.source))) return;
-    try { res.json({ values: await rep.values(db, cfg, b.source, b.column) }); } catch (e) { if (fail(res, e)) return; throw e; }
+    try { res.json({ values: await rep.values(db, cfg, b.source, b.column, { user: { id: req.user.id, role: req.user.role } }) }); } catch (e) { if (fail(res, e)) return; throw e; }
   }));
   r.post("/api/reports/export", requirePerm("reports", "view"), wrap(async (req, res) => {
     const b = req.body || {}; const src = await canSource(req, res, b.source); if (!src) return;
-    let out; try { out = await rep.run(db, cfg, b, { lang: langOf(req) }); } catch (e) { if (fail(res, e)) return; throw e; }
+    let out; try { out = await rep.run(db, cfg, b, { lang: langOf(req), user: { id: req.user.id, role: req.user.role } }); } catch (e) { if (fail(res, e)) return; throw e; }
     const title = String(b.title || "").trim().slice(0, 80);
     const stamp = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 16).replace(/[:T]/g, "-");
     const base = `${(title || out.source.label).normalize("NFD").replace(/[^\w-]+/g, "_").replace(/_+/g, "_").slice(0, 50)}_${stamp}`;

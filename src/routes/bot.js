@@ -124,6 +124,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const now = new Date();
     await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: c.registered_at || now, tc_accepted_at: b.tc === true ? now : (c.tc_accepted_at || null), last_bot: chan(req), updatedAt: now } });
     await audit(db, req, "client_register", c.id, { source: chan(req) });
+    if (b.ref) await require("../promo").attach(db, c.id, b.ref).catch(() => null);
     res.status(cur ? 200 : 201).json({ client: { id: c.id, name: c.name, country } });
   }));
 
@@ -248,14 +249,15 @@ function botRouter({ db, cfg, fetchImpl }) {
       }
     } catch { /* sin contacto: lo valida createOrder */ }
     const p = await payments.createOrder(db, cfg, {
-      plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note,
+      plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note, coupon: b.coupon,
     }, { source: src, fetchImpl });
     await audit(db, req, "payment_create", p.id, { source: src, method: p.method_id, plan: p.plan_id });
     res.status(201).json({ order: await orderView(p, langOf(req)) });
   }));
 
   r.get("/api/bot/orders/:id", wrap(async (req, res) => {
-    const p = await payments.getPayment(db, req.params.id);
+    let p = await payments.getPayment(db, req.params.id);
+    if (p && (await payments.syncGateway(db, cfg, p, { fetchImpl }))?.paid) p = await payments.getPayment(db, p.id);
     if (!p) return res.status(404).json({ error: "not_found" });
     res.json({ order: await orderView(p, langOf(req)) });
   }));
@@ -457,6 +459,38 @@ function botRouter({ db, cfg, fetchImpl }) {
   }));
 
   // «No recibir más promociones» desde el bot (Telegram o WhatsApp).
+  // ---- Cupones y referidos ----
+  const promo = require("../promo");
+  const botClient = async (req, v) => db.collection("clients").findOne(isWa(req) ? who(req, v) : { telegram_id: Number(v) });
+  r.post("/api/bot/coupon/check", wrap(async (req, res) => {
+    const b = req.body || {}, c = await botClient(req, b.telegram_id);
+    const code = String(b.code || "").trim().toUpperCase();
+    const cp = promo.CODE.test(code) ? await db.collection("coupons").findOne({ code }) : null;
+    const paid = c ? (await db.collection("payments").find({ client_id: c.id, state: "paid" }).toArray()).length : 0;
+    const w = promo.why(cp, { client: c, plan_id: b.plan_id, mode: b.renew_mode || "any", currency: cp && cp.currency, now: Date.now(), paid_before: paid });
+    if (w && !(b.renew_mode === undefined && /solo para (compras nuevas|renovar)/.test(w))) return res.status(400).json({ error: "invalid", message: w });
+    res.json({ code: cp.code, kind: cp.kind, value: cp.value, currency: cp.currency || null });
+  }));
+  // Preguntas frecuentes (cliente) y respuestas rápidas (admin que contesta desde Telegram con /atajo).
+  r.get("/api/bot/faq", wrap(async (req, res) => { res.json({ faq: await require("../support").publicFaq(db, langOf(req)) }); }));
+  r.get("/api/bot/quick-replies", wrap(async (_req, res) => { res.json({ replies: (await require("../support").listReplies(db)).map((x) => ({ shortcut: x.shortcut, title: x.title })) }); }));
+  r.get("/api/bot/quick-replies/:shortcut", wrap(async (req, res) => {
+    const c = req.query.client_id ? await db.collection("clients").findOne({ id: String(req.query.client_id) }) : null;
+    const text = await require("../support").render(db, req.params.shortcut, c);
+    if (text === null) return res.status(404).json({ error: "not_found" });
+    res.json({ text });
+  }));
+  r.get("/api/bot/referral", wrap(async (req, res) => {
+    const c = await botClient(req, req.query.telegram_id);
+    if (!c) return res.status(404).json({ error: "not_registered" });
+    res.json(await promo.referralInfo(db, cfg, c.id, { lang: langOf(req) }));
+  }));
+  r.post("/api/bot/referral/attach", wrap(async (req, res) => {
+    const c = await botClient(req, (req.body || {}).telegram_id);
+    if (!c) return res.status(404).json({ error: "not_registered" });
+    res.json(await promo.attach(db, c.id, (req.body || {}).code));
+  }));
+
   r.post("/api/bot/marketing/optout", wrap(async (req, res) => {
     const found = await payments.findClient(db, { client: who(req, (req.body || {}).telegram_id) });
     if (!found.client) return res.status(404).json({ error: "not_found" });
@@ -477,7 +511,7 @@ function botRouter({ db, cfg, fetchImpl }) {
 
   // --- Bot de WhatsApp (proceso aparte): configuración, estado/QR, mensajes entrantes de la API oficial y comprobantes ---
   r.get("/api/bot/wa/config", wrap(async (_req, res) => { res.json(await waSettings.botView(db, cfg)); }));
-  r.post("/api/bot/wa/state", wrap(async (req, res) => { const st = waSettings.setState(req.body || {}); res.json({ ok: true, status: st.status }); }));
+  r.post("/api/bot/wa/state", wrap(async (req, res) => { const st = waSettings.setState(req.body || {}); if (st.me) await waSettings.rememberNumber(db, st.me); res.json({ ok: true, status: st.status }); }));
   // Mensajes que Meta entregó al webhook: el bot los reclama y los procesa (si se cae, quedan esperando).
   r.post("/api/bot/wa/inbound/claim", wrap(async (req, res) => {
     const lim = Math.min(Math.max(Number((req.body || {}).limit) || 20, 1), 50);

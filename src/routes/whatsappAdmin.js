@@ -16,7 +16,7 @@ function whatsappAdminRouter({ db, cfg }) {
   const view = async () => {
     const st = wa.getState();
     const qr = st.status === "qr" && st.qr ? await QRCode.toDataURL(st.qr, { width: 320, margin: 1 }).catch(() => "") : "";
-    return { settings: await wa.adminView(db), state: { status: st.status, provider: st.provider, me: st.me, error: st.error, at: st.at ? new Date(st.at) : null, qr },
+    return { settings: await wa.adminView(db), link: await wa.waLink(db), state: { status: st.status, provider: st.provider, me: st.me, error: st.error, at: st.at ? new Date(st.at) : null, qr },
       webhook_url: `${String(cfg.publicBaseUrl || "").replace(/\/+$/, "")}/api/webhooks/whatsapp`, env_admins: cfg._envAdminWhatsapp || [] };
   };
   r.get("/api/whatsapp-admin", requirePerm("settings/whatsapp", "view"), wrap(async (_req, res) => { res.json(await view()); }));

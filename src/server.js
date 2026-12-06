@@ -19,6 +19,12 @@ async function main() {
   await db.collection("panels").createIndex({ id: 1 }, { unique: true });
   await db.collection("subscriptions").createIndex({ id: 1 }, { unique: true });
   await db.collection("users").createIndex({ email: 1 }, { unique: true });
+  await db.collection("coupons").createIndex({ code: 1 }, { unique: true });
+  await db.collection("usage_daily").createIndex({ id: 1 }, { unique: true });
+  await db.collection("usage_daily").createIndex({ client_id: 1, day: 1 });
+  await db.collection("coupons").createIndex({ client_id: 1 });
+  await db.collection("referrals").createIndex({ referred_id: 1 }, { unique: true });
+  await db.collection("clients").createIndex({ ref_code: 1 }, { unique: true, partialFilterExpression: { ref_code: { $type: "string" } } });
   await db.collection("users").createIndex({ id: 1 }, { unique: true });
   await db.collection("plans").createIndex({ id: 1 }, { unique: true });
   await db.collection("sessions").createIndex({ token_hash: 1 }, { unique: true });
@@ -57,11 +63,13 @@ async function main() {
   await db.collection("wa_inbound").createIndex({ createdAt: 1 }, { expireAfterSeconds: 3 * 86400 }); // mensajes de WhatsApp ya procesados
   await db.collection("wa_contacts").createIndex({ id: 1 }, { unique: true });
   await require("./admin/whatsappSettings").apply(db, cfg); // números de admin y si el bot de WhatsApp está activo
+  await require("./payments/gatewaySettings").apply(db, cfg); // claves de pasarelas (panel + .env)
   await require("./admin/telegramSettings").apply(db, cfg); // IDs de admins de Telegram y enlace del bot (panel + .env)
   await require("./admin/emailSettings").apply(db, cfg); // servidor SMTP y correos de admins (panel + .env)
   await db.collection("monitor").createIndex({ id: 1 }, { unique: true });
   await db.collection("calendar_events").createIndex({ id: 1 }, { unique: true });
   await require("./monitor/calendar").seed(db); // eventos pendientes iniciales (una sola vez)
+  await require("./support").seedFaq(db); // preguntas frecuentes iniciales (una sola vez)
   require("./monitor").startMonitor(db, cfg); // vigilancia y alertas a los admins
   await db.collection("campaigns").createIndex({ id: 1 }, { unique: true });
   await db.collection("outbox").createIndex({ campaign_id: 1 }, { sparse: true });
@@ -69,6 +77,7 @@ async function main() {
   await db.collection("finance_entries").createIndex({ id: 1 }, { unique: true });
   await db.collection("finance_entries").createIndex({ date: -1 });
   require("./finance").startFinanceRunner(db); // gastos fijos y tipos de cambio automáticos
+  require("./usage").startUsageRunner(db, cfg); // consumo por cliente (cada hora) y avisos de uso
   await db.collection("portal_signups").createIndex({ email: 1 });
   await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });

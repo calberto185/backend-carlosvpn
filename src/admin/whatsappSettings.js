@@ -111,4 +111,19 @@ const OFFLINE_MS = 3 * 60e3; // el bot informa cada minuto: sin noticias en 3 mi
 function getState(now = Date.now()) { return state.at && now - state.at < OFFLINE_MS ? state : { ...state, status: "offline", qr: "" }; }
 function resetState() { state = { status: "off", provider: "", qr: "", me: null, error: "", at: 0 }; }
 
-module.exports = { adminView, botView, webhookSecrets, save, apply, applyTo, setState, getState, resetState, PROVIDERS, DEFAULT_API, ID };
+// Número público del bot (para enlaces wa.me): se guarda cuando el bot informa con qué número está conectado.
+async function rememberNumber(db, me) {
+  const n = me && digits(me.id); if (!n) return;
+  const cur = await db.collection("settings").findOne({ id: ID });
+  if (cur && cur.public_number !== n) await db.collection("settings").updateOne({ id: ID }, { $set: { public_number: n } });
+}
+const HELLO = { es: "Hola", en: "Hello", ru: "Привет", zh: "你好", ar: "مرحبا", hi: "नमस्ते", bn: "হ্যালো" };
+// Enlace para que un cliente abra el chat con el bot con «Hola» ya escrito (el bot responde con el menú). null si está apagado.
+async function waLink(db, lang = "es") {
+  const s = await db.collection("settings").findOne({ id: ID });
+  if (!s || !s.enabled) return null;
+  const n = (state.me && state.me.id) || s.public_number || "";
+  return n ? `https://wa.me/${n}?text=${encodeURIComponent(HELLO[lang] || HELLO.es)}` : null;
+}
+
+module.exports = { rememberNumber, waLink, adminView, botView, webhookSecrets, save, apply, applyTo, setState, getState, resetState, PROVIDERS, DEFAULT_API, ID };
