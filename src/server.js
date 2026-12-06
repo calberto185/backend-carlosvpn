@@ -60,6 +60,9 @@ async function main() {
   await db.collection("calendar_events").createIndex({ id: 1 }, { unique: true });
   await require("./monitor/calendar").seed(db); // eventos pendientes iniciales (una sola vez)
   require("./monitor").startMonitor(db, cfg); // vigilancia y alertas a los admins
+  await db.collection("campaigns").createIndex({ id: 1 }, { unique: true });
+  await db.collection("outbox").createIndex({ campaign_id: 1 }, { sparse: true });
+  require("./campaigns").startCampaignRunner(db, cfg); // campañas programadas
   await db.collection("portal_signups").createIndex({ email: 1 });
   await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });

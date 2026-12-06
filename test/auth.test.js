@@ -178,7 +178,7 @@ test("roles: crear, editar con efecto inmediato, proteger sistema y eliminar sol
   const s = await boot();
   const adm = await s.login("admin@test.com");
   const list = (await (await s.call("/api/roles", { token: adm })).json()).roles;
-  assert.deepEqual(list.map((r) => r.name), ["admin", "manager", "support"]);
+  assert.deepEqual(list.map((r) => r.name), ["admin", "assistant", "manager", "support"]);
   assert.ok(list.every((r) => r.isSystem) && list.every((r) => r.allowedRoutes && !("_id" in r)));
   const c = await s.call("/api/roles", { method: "POST", token: adm, body: { name: "Ventas Peru", label: "Ventas", color: "success", routePermissions: { users: { view: true }, subscriptions: { view: true, update: true } } } });
   assert.equal(c.status, 201); const rol = (await c.json()).role;

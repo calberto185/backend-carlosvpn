@@ -50,7 +50,20 @@ async function main() {
   }
   async function start(conf) {
     const transport = createTransport({ defaultLang: baseCfg.defaultLang, log });
-    const bot = createBot({ tg: transport.tg, api, cfg: { ...baseCfg, adminIds: conf.admins || [], supportUrl: conf.support_url || baseCfg.supportUrl }, hooks: {
+    // API oficial: una promoción solo puede ir dentro de la ventana de 24 h (fuera de ella haría falta una plantilla de
+    // marketing aprobada); las que no caben se descartan con el motivo, sin intentar.
+    const botApi = conf.provider !== "cloud" ? api : { ...api, claim: async (ch, n) => {
+      const r = await api.claim(ch, n), keep = [];
+      for (const it of r.items) {
+        if (it.kind === "promo" && !(it.meta && it.meta.test) && !(await api.waWindow(it.to).catch(() => false))) {
+          await api.ack(it.id, { ok: false, permanent: true, error: "Fuera de la ventana de 24 h: por la API oficial las promociones necesitan una plantilla de marketing" }).catch(() => {});
+          continue;
+        }
+        keep.push(it);
+      }
+      return { items: keep };
+    } };
+    const bot = createBot({ tg: transport.tg, api: botApi, cfg: { ...baseCfg, adminIds: conf.admins || [], supportUrl: conf.support_url || baseCfg.supportUrl, termsUrl: conf.terms_url || "" }, hooks: {
       // Foto o PDF que el cliente manda como comprobante: se baja de WhatsApp y se guarda en la orden.
       proof: async (m, orderId) => { const buf = await m.wa_media.fetch(); await api.uploadProof(orderId, m.chat.id, buf, m.wa_media.mime); },
     } });

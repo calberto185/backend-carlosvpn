@@ -33,7 +33,7 @@ async function botView(db, cfg) {
   const admins = [...new Set([...(s.admins || []), ...(cfg._envAdminWhatsapp || cfg.adminWhatsapp || []).map(digits)])].filter(Boolean); // los del panel y los del .env
   let support_url = cfg.supportUrl || "";
   try { support_url = general.effective(cfg, await general.getGeneral(db)).supportUrl || support_url; } catch { /* el del .env */ }
-  return { enabled: !!s.enabled, provider: s.provider, admins, support_url,
+  return { enabled: !!s.enabled, provider: s.provider, admins, support_url, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms`,
     cloud: { phone_number_id: s.cloud.phone_number_id, access_token: open(cfg, s.cloud.access_token), template_name: s.cloud.template_name, template_lang: s.cloud.template_lang, api_version: s.cloud.api_version || DEFAULT_API } };
 }
 // Para el webhook de Meta.

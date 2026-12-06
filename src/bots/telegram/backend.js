@@ -56,6 +56,7 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     adminReject: (id, by, reason) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/reject`, { by, reason }),
     claim: (channel, limit = 20) => req("POST", "/api/bot/outbox/claim", { channel, limit }),
     paymentProof: (id) => file(`/api/bot/payments/${encodeURIComponent(id)}/proof`),
+    marketingOptOut: (telegram_id) => req("POST", "/api/bot/marketing/optout", { telegram_id }),
     tgConfig: () => req("GET", "/api/bot/tg/config"),
     tgState: (b) => req("POST", "/api/bot/tg/state", b),
     ack: (id, b) => req("POST", `/api/bot/outbox/${encodeURIComponent(id)}/ack`, b),

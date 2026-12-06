@@ -21,6 +21,8 @@ async function dispatchEmail(db, cfg, { transport } = {}) {
       // Acceso del cliente: versión HTML con el QR del enlace incrustado.
       if (it.html) Object.assign(mail, { html: it.html });
       if (it.html && it.url && it.html.includes("cid:qr")) mail.attachments = [{ filename: "qr.png", content: await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), cid: "qr" }];
+      // Promoción: baja en un clic desde el propio programa de correo (Gmail, Outlook…).
+      if (it.kind === "promo" && it.meta && it.meta.unsub) mail.headers = { "List-Unsubscribe": `<${it.meta.unsub}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
       // Aviso al admin: el comprobante del cliente adjunto.
       if (it.attach) { const f = await proof.latest(db, it.attach); if (f) mail.attachments = [{ filename: `comprobante-${String(it.attach).slice(0, 8)}.${f.ext}`, content: f.data, contentType: f.mime }]; }
       await tr.sendMail(mail);
