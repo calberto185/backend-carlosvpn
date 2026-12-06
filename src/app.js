@@ -24,6 +24,7 @@ const { campaignsRouter, unsubRouter } = require("./routes/campaigns");
 const { apidocsRouter } = require("./routes/apidocs");
 const { reportsRouter } = require("./routes/reports");
 const { financeRouter } = require("./routes/finance");
+const { dashboardRouter } = require("./routes/dashboard");
 const { createRecorder } = require("./apidocs/recorder");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
@@ -63,6 +64,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(apidocsRouter({ db, cfg, recorder }));
     app.use(reportsRouter({ db, cfg }));
     app.use(financeRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(dashboardRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
