@@ -58,12 +58,12 @@ async function grant(db, envCfg, clientId, { mode = "password", password = "", c
 
   const sent = {};
   for (const c of list) {
-    if (c === "whatsapp") { sent.whatsapp = { wa_url: access.waLink(client.whatsapp, msg.text) }; continue; }
+    if (c === "whatsapp" && !envCfg.waBotEnabled) { sent.whatsapp = { wa_url: access.waLink(client.whatsapp, msg.text) }; continue; } // con el bot de WhatsApp activo se encola
     // Un acceso nuevo anula los envíos anteriores aún pendientes (llevarían una clave o un enlace que ya no vale).
     for (const o of await db.collection("outbox").find({ client_id: client.id, kind: "portal_access", channel: c, state: "pending" }).toArray()) {
       await db.collection("outbox").updateOne({ id: o.id, state: "pending" }, { $set: { state: "expired", text: "", html: "", error: "reemplazado", updatedAt: new Date(now) } });
     }
-    const doc = { id: crypto.randomUUID(), key: `paccess|${client.id}|${c}|${now}`, kind: "portal_access", k: 0, channel: c, to: ch[c].to, lang: msg.lang,
+    const doc = { id: crypto.randomUUID(), key: `paccess|${client.id}|${c}|${now}`, kind: "portal_access", k: 0, channel: c, to: c === "whatsapp" ? String(ch[c].to).replace(/\D/g, "") : ch[c].to, lang: msg.lang,
       subject: msg.subject, text: msg.text, html: c === "email" ? msg.html : null, url: cfg.portalUrl, sub_id: null, client_id: client.id,
       state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
     await db.collection("outbox").insertOne(doc);

@@ -13,6 +13,6 @@ jobs:
     with:
       service: backend
       tag_var: BACKEND_TAG
-      also_services: bot-telegram   # misma imagen: se recrea con cada despliegue del backend (si su perfil está activo)
+      also_services: bot-telegram bot-whatsapp   # misma imagen: se recrean con cada despliegue del backend (si su perfil está activo)
       health_url: https://vpn.carlosvm.me/health
     secrets: inherit

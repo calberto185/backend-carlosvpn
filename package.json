@@ -13,6 +13,7 @@
     "test": "node --test --test-timeout=60000"
   },
   "dependencies": {
+    "baileys": "^7.1.0",
     "express": "^4.21.2",
     "mongodb": "^6.18.0",
     "nodemailer": "^10.6.2",

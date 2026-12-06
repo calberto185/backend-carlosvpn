@@ -6,7 +6,7 @@ const svc = require("./service");
 const KINDS = ["admin_payment", "admin"];
 
 async function dispatchAdminWhatsapp(db, cfg, { fetchImpl = fetch } = {}) {
-  if (!cfg.callmebotKey || !(cfg.adminWhatsapp || []).length) return { skipped: true, sent: 0 };
+  if (cfg.waBotEnabled || !cfg.callmebotKey || !(cfg.adminWhatsapp || []).length) return { skipped: true, sent: 0 }; // con el bot de WhatsApp activo, entrega él
   const items = await svc.claim(db, { channel: "whatsapp", limit: 20, kinds: KINDS });
   let sent = 0;
   for (const it of items) {

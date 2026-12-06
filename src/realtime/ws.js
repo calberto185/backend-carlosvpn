@@ -20,6 +20,7 @@ const RECHECK_MS = 60e3;       // se revalida la sesión y el permiso (cierre de
 const MAX_PER_USER = 10;
 const USER_TYPES = new Set(["message", "conversation"]);
 const CLIENT_TYPES = new Set(["message", "conversation", "payment"]);
+const SERVICE_TYPES = new Set(["outbox", "wa_cmd", "wa_config", "wa_inbound"]); // los bots: cola de avisos y órdenes al bot de WhatsApp
 
 function readCookie(header, name) {
   for (const part of String(header || "").split(";")) {
@@ -62,7 +63,7 @@ function attachRealtime(server, { db, cfg }) {
     const token = readCookie(req.headers.cookie, COOKIE);
     const user = token && await userFromToken(db, token);
     if (!user) return null;
-    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view"), canPayments: await roleCan(db, user.role, "payments", "view") };
+    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view"), canPayments: await roleCan(db, user.role, "payments", "view"), canWa: await roleCan(db, user.role, "settings/whatsapp", "view") };
   }
 
   server.on("upgrade", async (req, socket, head) => {
@@ -91,9 +92,10 @@ function attachRealtime(server, { db, cfg }) {
     for (const ws of wss.clients) {
       if (ws.readyState !== ws.OPEN) continue;
       const w = ws.who;
-      const ok = w.kind === "service" ? ev.type === "outbox"
+      const ok = w.kind === "service" ? SERVICE_TYPES.has(ev.type)
         : w.kind === "client" ? CLIENT_TYPES.has(ev.type) && ev.client_id === w.client_id // el cliente solo se entera de lo suyo
         : ev.type === "payment" ? w.canPayments
+        : ev.type === "wa_state" ? w.canWa
         : USER_TYPES.has(ev.type) && w.canMessages;
       if (ok) ws.send(data);
     }
@@ -111,7 +113,7 @@ function attachRealtime(server, { db, cfg }) {
       try {
         const user = await userFromToken(db, w.token);
         if (!user) { ws.close(4001, "session"); continue; }
-        w.canMessages = await roleCan(db, user.role, "messages", "view"); w.canPayments = await roleCan(db, user.role, "payments", "view");
+        w.canMessages = await roleCan(db, user.role, "messages", "view"); w.canPayments = await roleCan(db, user.role, "payments", "view"); w.canWa = await roleCan(db, user.role, "settings/whatsapp", "view");
       } catch { /* se reintenta en la próxima vuelta */ }
     }
   }, RECHECK_MS);

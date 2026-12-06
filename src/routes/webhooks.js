@@ -5,6 +5,31 @@ const express = require("express");
 const gateways = require("../payments/gateways");
 const payments = require("../payments/service");
 const { audit } = require("../lib/audit");
+const crypto = require("crypto");
+const waSettings = require("../admin/whatsappSettings");
+const { emit } = require("../lib/events");
+
+// Mensaje de la API oficial de WhatsApp reducido a lo que usa el bot.
+function waMessage(m) {
+  const cut = (v, n) => String(v || "").slice(0, n);
+  const out = { wamid: cut(m.id, 200), type: "other", text: "" };
+  if (m.type === "text") return { ...out, type: "text", text: cut(m.text && m.text.body, 4096) };
+  if (m.type === "interactive" && m.interactive) {
+    const r = m.interactive.button_reply || m.interactive.list_reply || {};
+    return { ...out, type: "reply", reply_id: cut(r.id, 200), text: cut(r.title, 100) };
+  }
+  if (m.type === "button" && m.button) return { ...out, type: "text", text: cut(m.button.text, 200) }; // botón de una plantilla
+  if (["image", "document", "audio", "video", "sticker"].includes(m.type) && m[m.type]) {
+    const x = m[m.type];
+    return { ...out, type: m.type, media_id: cut(x.id, 200), mime: cut(x.mime_type, 100), filename: cut(x.filename, 200), text: cut(x.caption, 1024) };
+  }
+  return out;
+}
+const sigOk = (secret, raw, header) => {
+  const want = "sha256=" + crypto.createHmac("sha256", secret).update(raw).digest("hex");
+  const got = String(header || "");
+  return got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+};
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const parse = (buf) => { try { return JSON.parse(buf.toString("utf8")); } catch { return null; } };
@@ -52,6 +77,46 @@ function webhooksRouter({ db, cfg, fetchImpl }) {
     res.json({ ok: true });
   }));
 
+  // --- WhatsApp (API oficial de Meta) ---
+  // Meta verifica la URL con un GET (hub.verify_token = el token de verificación del panel) y luego envía los mensajes
+  // por POST firmados con el App secret (X-Hub-Signature-256). Se guardan y el bot de WhatsApp los procesa.
+  r.get("/api/webhooks/whatsapp", wrap(async (req, res) => {
+    const w = await waSettings.webhookSecrets(db, cfg);
+    const q = req.query;
+    const tok = String(q["hub.verify_token"] || "");
+    if (q["hub.mode"] === "subscribe" && w.verify_token && tok.length === w.verify_token.length && crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(w.verify_token))) {
+      return res.type("text/plain").send(String(q["hub.challenge"] || "").slice(0, 200));
+    }
+    res.status(403).json({ error: "forbidden" });
+  }));
+  r.post("/api/webhooks/whatsapp", express.raw({ type: () => true, limit: "1mb" }), wrap(async (req, res) => {
+    const w = await waSettings.webhookSecrets(db, cfg);
+    if (!w.app_secret) return res.status(503).json({ error: "not_configured" });
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!sigOk(w.app_secret, buf, req.get("x-hub-signature-256"))) return res.status(401).json({ error: "bad_signature" });
+    const body = parse(buf);
+    if (!w.active || !body || body.object !== "whatsapp_business_account") return res.json({ ok: true, ignored: true });
+    let n = 0;
+    for (const e of body.entry || []) for (const ch of e.changes || []) {
+      const v = ch.value || {};
+      if (w.phone_number_id && v.metadata && String(v.metadata.phone_number_id) !== w.phone_number_id) continue; // otro número de la misma cuenta
+      for (const st of v.statuses || []) if (st.status === "failed") console.error("[whatsapp] no entregado a", String(st.recipient_id).slice(0, 4) + "…", (st.errors || []).map((x) => `${x.code} ${x.title}`).join("; ").slice(0, 200));
+      const names = new Map((v.contacts || []).map((c) => [String(c.wa_id), String((c.profile && c.profile.name) || "").slice(0, 100)]));
+      for (const m of v.messages || []) {
+        const from = String(m.from || "").replace(/\D/g, "");
+        if (!from || !m.id || await db.collection("wa_inbound").findOne({ id: String(m.id) })) continue; // Meta reintenta: sin duplicados
+        const now = new Date();
+        try { await db.collection("wa_inbound").insertOne({ id: String(m.id), from, name: names.get(from) || "", msg: waMessage(m), state: "pending", createdAt: now }); }
+        catch (x) { if (x && x.code === 11000) continue; throw x; }
+        if (await db.collection("wa_contacts").findOne({ id: from })) await db.collection("wa_contacts").updateOne({ id: from }, { $set: { last_in: now } }); // ventana de 24 h
+        else await db.collection("wa_contacts").insertOne({ id: from, last_in: now });
+        n++;
+      }
+    }
+    if (n) emit("wa_inbound", { n });
+    res.json({ ok: true });
+  }));
+
   return r;
 }
-module.exports = { webhooksRouter };
+module.exports = { webhooksRouter, waMessage };
