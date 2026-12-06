@@ -87,7 +87,7 @@ function messagesRouter({ db, cfg, fetchImpl }) {
     const counts = new Map(); for (const m of all) if (m.conversation_id) counts.set(m.conversation_id, (counts.get(m.conversation_id) || 0) + 1);
     res.json({
       client: { id: c.id, name: c.name, telegram_id: c.telegram_id || null, telegram_username: c.telegram_username || "", lang: c.lang || "" },
-      can_chat: !!c.telegram_id,
+      can_chat: !!adminNotify.clientTarget(cfg, c), whatsapp: c.whatsapp || "",
       open: conv ? { id: conv.id, actor: conv.admin, name: await actorLabel(db, conv.admin, names), mine: conv.admin === webActor(req), opened_at: conv.opened_at } : null,
       conversations: await Promise.all(list.map(async (x) => ({ id: x.id, open: !!x.open && !!conv && conv.id === x.id, opened_at: x.opened_at, closed_at: x.closed_at, closed_by: x.closed_by,
         owner: await actorLabel(db, x.admin, names), count: counts.get(x.id) || 0 }))),
@@ -100,7 +100,8 @@ function messagesRouter({ db, cfg, fetchImpl }) {
     const c = await client(req, res); if (!c) return;
     const text = String((req.body || {}).text || "").trim().slice(0, MAX_TEXT);
     if (!text) return res.status(400).json({ error: "validation", message: "Escribe un mensaje" });
-    if (!c.telegram_id) return res.status(409).json({ error: "no_telegram", message: "El cliente no tiene Telegram: no se le puede escribir por el bot" });
+    const target = adminNotify.clientTarget(cfg, c);
+    if (!target) return res.status(409).json({ error: "no_telegram", message: "El cliente no tiene Telegram ni WhatsApp: no se le puede escribir por el bot" });
     const me = webActor(req);
     const cur = await chats.active(db, c.id);
     if (!cur || cur.admin !== me) {
@@ -111,7 +112,7 @@ function messagesRouter({ db, cfg, fetchImpl }) {
       emit("conversation", { client_id: c.id, conversation_id: o.conversation.id, action: "opened" });
     }
     const t = await chats.touch(db, c.id, { out: true });
-    const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: t.conversation.id, direction: "out", channel: "telegram", text, media: false,
+    const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: t.conversation.id, direction: "out", channel: target.channel, text, media: false,
       by: me, by_name: `${webName(req)} (web)`, read: true, createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
     await adminNotify.enqueueReply(db, cfg, msg, c, text, { hint: t.before === 0 });

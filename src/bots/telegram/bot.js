@@ -17,15 +17,18 @@ const PER_PAGE = 20;
 const money = (p) => `${Number(p.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${p.currency}`;
 const day = (iso) => String(iso || "").slice(0, 10);
 
-function createBot({ tg, api, cfg }) {
+// cfg.channel = "telegram" (por defecto) o "whatsapp": el bot de WhatsApp reutiliza esta misma lógica con otro transporte.
+// hooks.proof(m, orderId): guarda la foto/PDF que el cliente mandó como comprobante (WhatsApp no puede «copiar» mensajes).
+function createBot({ tg, api, cfg, hooks = {} }) {
+  const WA = cfg.channel === "whatsapp";
   const sessions = new Map(); // chat_id -> estado de la conversación (en memoria; si se reinicia, el cliente vuelve al menú)
   const brand = (lang) => (lang === "ru" ? cfg.brandNameRu : cfg.brandName) || "Carlos VPN";
   const sess = (chat, from) => {
     let s = sessions.get(chat);
-    if (!s || Date.now() - s.ts > TTL_MS) { s = { lang: norm(from && from.language_code) || cfg.defaultLang || "es", ts: Date.now() }; sessions.set(chat, s); }
+    if (!s || Date.now() - s.ts > TTL_MS) { s = { lang: norm(from && from.language_code) || cfg.defaultLang || "es", ts: Date.now(), ...(from && from.phone ? { phone: from.phone } : {}) }; sessions.set(chat, s); }
     s.ts = Date.now(); return s;
   };
-  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country", "chat"].includes(k)) delete s[k]; }; // "chat": conversación del admin con un cliente
+  const reset = (s) => { for (const k of Object.keys(s)) if (!["lang", "ts", "country", "chat", "phone", "prof"].includes(k)) delete s[k]; }; // "chat": conversación del admin con un cliente
   const btn = (text, data) => ({ text, callback_data: data });
   const labelMap = new Map(); for (const l of LANGS) for (const k of KB_KEYS) labelMap.set(t(l, k), k);
   let allCache = null;
@@ -126,7 +129,8 @@ function createBot({ tg, api, cfg }) {
     return send(chat, t(s.lang, "pickCountry"), [...found.map((c) => [btn(`${flag(c.code)} ${c.name}`, `rg:cy:${c.code}`)]), [btn(t(s.lang, "other"), "rg:cl:0")]]);
   }
   const askEmail = (chat, s) => { s.step = "reg_email"; return send(chat, t(s.lang, "askEmail"), [[btn(t(s.lang, "skip"), "rg:skip:email")]]); };
-  const askPhone = (chat, s) => { s.step = "reg_phone"; return tg.sendMessage(chat, t(s.lang, "askPhone"), { keyboard: [[{ text: t(s.lang, "sharePhone"), request_contact: true }], [t(s.lang, "skip")]] }); };
+  const askPhone = (chat, s) => { if (s.phone) { s.reg.phone = s.phone; return regSummary(chat, s); } // WhatsApp: el número ya se conoce
+    s.step = "reg_phone"; return tg.sendMessage(chat, t(s.lang, "askPhone"), { keyboard: [[{ text: t(s.lang, "sharePhone"), request_contact: true }], [t(s.lang, "skip")]] }); };
   async function regSummary(chat, s) {
     s.step = "reg_confirm";
     const list = await allCountries(), c = list.find((x) => x.code === s.reg.country), N = t(s.lang, "none");
@@ -243,7 +247,7 @@ function createBot({ tg, api, cfg }) {
   async function webAccess(chat, s, from) {
     let r;
     try { r = await api.portalLink(from.id); } catch (e) { if (e.status === 404) return send(chat, t(s.lang, "msgNeedReg")); throw e; }
-    const logins = r.logins.map((x) => (/^\d+$/.test(x) || x.includes("@") ? x : `@${x}`)).join(" · ");
+    const logins = r.logins.map((x) => (/^\+?\d+$/.test(x) || x.includes("@") ? x : `@${x}`)).join(" · ");
     return send(chat, t(s.lang, r.has_password ? "webAccessChange" : "webAccessNew", { portal: r.portal_url, logins }),
       [[{ text: t(s.lang, r.has_password ? "webBtnChange" : "webBtnCreate"), url: r.url }], [{ text: t(s.lang, "webBtnOpen"), url: r.portal_url }]]);
   }
@@ -272,13 +276,13 @@ function createBot({ tg, api, cfg }) {
   }
   async function adminClientCard(chat, s, from, id) {
     const { client: c } = await api.adminClient(String(from.id), id);
-    const lines = [`👤 ${c.name}${c.telegram_username ? " @" + c.telegram_username : ""}`, `🌍 ${c.country || "—"} · 📧 ${c.email || "—"} · 📱 ${c.phone || "—"}`, `🆔 TG ${c.telegram_id || "—"} · ${c.registered ? "registrado" : "sin registro"}`, `Estado: ${STAND[c.standing]}`];
+    const lines = [`👤 ${c.name}${c.telegram_username ? " @" + c.telegram_username : ""}`, `🌍 ${c.country || "—"} · 📧 ${c.email || "—"} · 📱 ${c.phone || "—"}`, `🆔 TG ${c.telegram_id || "—"}${c.whatsapp ? ` · WA ${c.whatsapp}` : ""} · ${c.registered ? "registrado" : "sin registro"}`, `Estado: ${STAND[c.standing]}`];
     const rows = [];
     for (const x of c.subscriptions) {
       lines.push("", `🔗 ${x.label || x.plan || x.id.slice(0, 6)} · ${STAND[x.status === "suspended" ? "suspended" : x.phase] || x.phase} · vence ${day(x.expires_at)}`);
       rows.push([btn(x.status === "suspended" ? "▶️ Reactivar" : "⏸ Suspender", `ap:${x.status === "suspended" ? "sr" : "ss"}:${x.id}`), btn("+7", `ap:ex:${x.id}:7`), btn("+30", `ap:ex:${x.id}:30`), btn("+90", `ap:ex:${x.id}:90`)]);
     }
-    if (c.telegram_id) rows.push([btn("✉️ Escribirle", `ap:cm:${c.id}`), btn("📜 Conversaciones", `ap:hl:${c.id}`)]);
+    if (c.can_chat ?? c.telegram_id) rows.push([btn("✉️ Escribirle", `ap:cm:${c.id}`), btn("📜 Conversaciones", `ap:hl:${c.id}`)]);
     rows.push([btn("⬅️ Admin", "ap:menu")]);
     return send(chat, lines.join("\n"), rows);
   }
@@ -289,13 +293,13 @@ function createBot({ tg, api, cfg }) {
   async function openChat(chat, s, from, ref) {
     let r;
     try { r = await api.adminChatOpen(String(from.id), ref); }
-    catch (e) { return send(chat, e.status === 409 ? "⚠️ Ese cliente no tiene Telegram: no se le puede escribir por el bot." : "⚠️ No encontré ese cliente."); }
+    catch (e) { return send(chat, e.status === 409 ? "⚠️ Ese cliente no tiene Telegram ni WhatsApp: no se le puede escribir por el bot." : "⚠️ No encontré ese cliente."); }
     const prev = s.chat && s.chat.clientId !== r.client.id ? s.chat.name : null;
     s.step = null;
-    s.chat = { clientId: r.client.id, convId: r.conversation_id, name: `${r.client.name}${r.client.telegram_username ? ` (@${r.client.telegram_username})` : ""}` };
+    s.chat = { clientId: r.client.id, convId: r.conversation_id, name: `${r.client.name}${r.client.telegram_username ? ` (@${r.client.telegram_username})` : r.client.whatsapp ? ` (${r.client.whatsapp})` : ""}` };
     const hist = r.history.length ? `\n\nÚltimos mensajes:\n${r.history.map((m) => `${m.direction === "in" ? "👤" : "🛠"} ${m.text || "📎 archivo"}`).join("\n")}` : "";
     return tg.sendMessage(chat, [`💬 Conversación ${r.created ? "abierta" : "retomada"} con ${s.chat.name}. Se guarda en el historial.`,
-      "Todo lo que escribas aquí (texto, fotos, audios, archivos) le llegará por el bot, y sus respuestas te llegarán a ti.",
+      WA ? "Todo lo que escribas aquí le llegará por el bot, y sus respuestas te llegarán a ti (por WhatsApp solo se reenvía texto)." : "Todo lo que escribas aquí (texto, fotos, audios, archivos) le llegará por el bot, y sus respuestas te llegarán a ti.",
       `Para terminar pulsa «${ADM_CLOSE}» en el teclado.`,
       ...(r.taken_from ? ["(La llevaba otro administrador; ahora la llevas tú.)"] : []),
       ...(prev ? [`(Dejaste de escribirle a ${prev}; su conversación sigue abierta.)`] : [])].join("\n") + hist, { keyboard: ADMIN_CHAT_KB });
@@ -555,7 +559,7 @@ function createBot({ tg, api, cfg }) {
     if (!m.chat || m.chat.type !== "private" || !m.from || m.from.is_bot) return;
     const chat = m.chat.id, from = m.from, s = sess(chat, from), L = s.lang;
     const text = String(m.text || "").trim();
-    if (/^\/id\b/.test(text)) return send(chat, `Tu ID de Telegram: ${from.id}`);
+    if (/^\/id\b/.test(text)) return send(chat, WA ? `Tu número de WhatsApp: +${from.id}` : `Tu ID de Telegram: ${from.id}`);
     if (isAdmin(from.id)) {
       if (s.step === "rejreason" && s.rejId) {
         const id = s.rejId, mid = s.rejMsg; reset(s);
@@ -604,7 +608,10 @@ function createBot({ tg, api, cfg }) {
     }
     if (s.step === "ref" && s.orderId) {
       let ref = text, evidence_msg;
-      if (m.photo || m.document) {
+      if ((m.photo || m.document) && hooks.proof) { // WhatsApp: el archivo se guarda como comprobante de la orden
+        try { await hooks.proof(m, s.orderId); } catch (e) { return send(chat, e.status === 400 ? t(L, "refNeedText") : t(L, "error")); }
+        ref = String(m.caption || "").trim() || "comprobante enviado por WhatsApp";
+      } else if (m.photo || m.document) {
         if ((cfg.adminIds || []).length) { evidence_msg = { chat_id: chat, message_id: m.message_id }; ref = ref || "captura enviada por Telegram"; }
         else if (!ref) return send(chat, t(L, "refNeedText"));
       }
@@ -647,7 +654,7 @@ function createBot({ tg, api, cfg }) {
 
   // Envía los avisos pendientes (vencimientos, pagos, conversaciones…) y confirma cada uno al backend.
   async function pump() {
-    const { items } = await api.claim("telegram", 20);
+    const { items } = await api.claim(cfg.channel || "telegram", 20);
     let sent = 0;
     for (const it of items) {
       try {
@@ -682,6 +689,7 @@ function createBot({ tg, api, cfg }) {
         else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
         else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "portal_access") { if (it.text) await tg.sendMessage(it.to, it.text, { rows: it.url ? [[{ text: t(L, "webBtnOpen"), url: it.url }]] : undefined }); } // datos de la cuenta web enviados por el admin (vacío = ya caducó)
+        else if (it.kind === "plain") await tg.sendMessage(it.to, it.text); // prueba desde el panel
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
           await tg.sendMessage(it.to, it.text);

@@ -50,6 +50,10 @@ async function main() {
   await db.collection("portal_sessions").createIndex({ token_hash: 1 }, { unique: true });
   await db.collection("portal_signups").createIndex({ id: 1 });
   await db.collection("payment_files").createIndex({ payment_id: 1, createdAt: -1 });
+  await db.collection("wa_inbound").createIndex({ id: 1 }, { unique: true });
+  await db.collection("wa_inbound").createIndex({ createdAt: 1 }, { expireAfterSeconds: 3 * 86400 }); // mensajes de WhatsApp ya procesados
+  await db.collection("wa_contacts").createIndex({ id: 1 }, { unique: true });
+  await require("./admin/whatsappSettings").apply(db, cfg); // números de admin y si el bot de WhatsApp está activo
   await db.collection("portal_signups").createIndex({ email: 1 });
   await db.collection("portal_signups").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection("portal_sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });

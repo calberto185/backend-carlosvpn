@@ -178,10 +178,11 @@ async function sendAccess(db, envCfg, subId, { channel, lang, now = Date.now() }
   const ch = channels(cfg, client)[channel];
   if (!ch.ok) throw err({ no_client: "La suscripción no tiene cliente", no_telegram: "El cliente no tiene Telegram (debe haber escrito al bot)", no_email: "El cliente no tiene correo", no_smtp: "El correo (SMTP) no está configurado en el servidor", no_whatsapp: "El cliente no tiene un número de WhatsApp válido" }[ch.reason] || "Canal no disponible");
   const msg = accessMessage(cfg, sub, client, lang);
-  if (channel === "whatsapp") return { channel, wa_url: waLink(client.whatsapp, msg.text), lang: msg.lang };
+  // Sin bot de WhatsApp: enlace wa.me para enviarlo a mano. Con el bot activo: se encola y lo entrega el bot.
+  if (channel === "whatsapp" && !envCfg.waBotEnabled) return { channel, wa_url: waLink(client.whatsapp, msg.text), lang: msg.lang };
   const busy = await db.collection("outbox").findOne({ sub_id: sub.id, kind: "access", channel, state: "pending" });
   if (busy) throw err("Ya hay un envío pendiente por ese canal; espera unos segundos");
-  const doc = { id: crypto.randomUUID(), key: `access|${sub.id}|${channel}|${now}`, kind: "access", k: 0, channel, to: ch.to, lang: msg.lang,
+  const doc = { id: crypto.randomUUID(), key: `access|${sub.id}|${channel}|${now}`, kind: "access", k: 0, channel, to: channel === "whatsapp" ? String(ch.to).replace(/\D/g, "") : ch.to, lang: msg.lang,
     subject: msg.subject, text: msg.text, html: msg.html, url: msg.url, sub_id: sub.id, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
   await db.collection("outbox").insertOne(doc);
   emit("outbox", { channel });
