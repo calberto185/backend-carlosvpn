@@ -63,7 +63,7 @@ function attachRealtime(server, { db, cfg }) {
     const token = readCookie(req.headers.cookie, COOKIE);
     const user = token && await userFromToken(db, token);
     if (!user) return null;
-    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view"), canPayments: await roleCan(db, user.role, "payments", "view"), canWa: await roleCan(db, user.role, "settings/whatsapp", "view"), canTg: await roleCan(db, user.role, "settings/telegram", "view") };
+    return { kind: "user", user, token, key: `u:${user.id}`, canMessages: await roleCan(db, user.role, "messages", "view"), canPayments: await roleCan(db, user.role, "payments", "view"), canWa: await roleCan(db, user.role, "settings/whatsapp", "view"), canTg: await roleCan(db, user.role, "settings/telegram", "view"), canMon: await roleCan(db, user.role, "monitor", "view") };
   }
 
   server.on("upgrade", async (req, socket, head) => {
@@ -97,6 +97,7 @@ function attachRealtime(server, { db, cfg }) {
         : ev.type === "payment" ? w.canPayments
         : ev.type === "wa_state" ? w.canWa
         : ev.type === "tg_state" ? w.canTg
+        : ev.type === "monitor" ? w.canMon
         : USER_TYPES.has(ev.type) && w.canMessages;
       if (ok) ws.send(data);
     }
@@ -114,7 +115,7 @@ function attachRealtime(server, { db, cfg }) {
       try {
         const user = await userFromToken(db, w.token);
         if (!user) { ws.close(4001, "session"); continue; }
-        w.canMessages = await roleCan(db, user.role, "messages", "view"); w.canPayments = await roleCan(db, user.role, "payments", "view"); w.canWa = await roleCan(db, user.role, "settings/whatsapp", "view"); w.canTg = await roleCan(db, user.role, "settings/telegram", "view");
+        w.canMessages = await roleCan(db, user.role, "messages", "view"); w.canPayments = await roleCan(db, user.role, "payments", "view"); w.canWa = await roleCan(db, user.role, "settings/whatsapp", "view"); w.canTg = await roleCan(db, user.role, "settings/telegram", "view"); w.canMon = await roleCan(db, user.role, "monitor", "view");
       } catch { /* se reintenta en la próxima vuelta */ }
     }
   }, RECHECK_MS);

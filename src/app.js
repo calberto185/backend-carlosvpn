@@ -18,6 +18,7 @@ const { shopRouter } = require("./routes/shop");
 const { shopAdminRouter } = require("./routes/shopAdmin");
 const { whatsappAdminRouter } = require("./routes/whatsappAdmin");
 const { channelsAdminRouter } = require("./routes/channelsAdmin");
+const { monitorRouter } = require("./routes/monitor");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
@@ -46,6 +47,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(shopAdminRouter({ db, cfg }));
     app.use(whatsappAdminRouter({ db, cfg }));
     app.use(channelsAdminRouter({ db, cfg }));
+    app.use(monitorRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
