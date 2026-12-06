@@ -253,7 +253,7 @@ const SOURCES = [
     columns: [col("date", "date", L("Fecha", "Date", "Дата"), { default: true }), col("title", "string", L("Título", "Title", "Название"), { default: true }), col("category", "enum", L("Tipo", "Type", "Тип"), { default: true }),
       col("done", "boolean", L("Hecho", "Done", "Выполнено"), { default: true }), col("notes", "string", L("Notas", "Notes", "Заметки"))],
     sort: { col: "date", dir: "asc" },
-    async load(db) { return (await db.collection("calendar_events").find({}).toArray()).map((e) => ({ date: e.date ? new Date(`${e.date}T12:00:00Z`) : null, title: e.title, category: e.category, done: !!e.done, notes: e.notes || "" })); },
+    async load(db, _cfg, { user = null } = {}) { const cal = require("../monitor/calendar"); return (await db.collection("calendar_events").find({}).toArray()).filter((e) => cal.canSee(e, user)).map((e) => ({ date: e.date ? new Date(`${e.date}T12:00:00Z`) : null, title: e.title, category: e.category, done: !!e.done, notes: e.notes || "" })); },
   },
   {
     key: "finance", perm: "finance", icon: "💰", label: L("Finanzas (movimientos)", "Finance (transactions)", "Финансы (операции)"),

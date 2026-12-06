@@ -77,6 +77,45 @@ function webhooksRouter({ db, cfg, fetchImpl }) {
     res.json({ ok: true });
   }));
 
+  // --- Cryptomus, Binance Pay y Mercado Pago ---
+  // No se confía en el contenido del aviso: solo dice qué orden mirar. El estado real se consulta a la pasarela con
+  // nuestras claves (así un aviso falso no puede confirmar nada) y se confirma si está pagada por el importe correcto.
+  const viaQuery = async (req, p, provider, extra) => {
+    if (!p || p.method_type !== provider) return { ignored: "unknown_order" };
+    if (!["pending", "verifying"].includes(p.state)) return { ignored: p.state };
+    let st; try { st = await gateways.gatewayStatus(cfg, fetchImpl || fetch, p, extra); } catch (e) { return { error: e.message }; }
+    if (!st.paid) return { ignored: st.raw_status };
+    if (!st.ok_amount) { await audit(db, ctx(req), "payment_webhook_mismatch", p.id, { provider }); return { ignored: "amount_mismatch" }; }
+    const out = await payments.confirmPayment(db, cfg, p.id, { by: provider, via: provider, gateway_ref: st.ref || undefined, fetchImpl });
+    if (out.first) await audit(db, ctx(req), "payment_confirm", p.id, { via: provider, fulfillment: out.fulfillment.ok });
+    return { ok: true };
+  };
+  r.post("/api/webhooks/cryptomus", raw, wrap(async (req, res) => {
+    if (!(cfg.cryptomus && cfg.cryptomus.apiKey)) return res.status(503).json({ error: "not_configured" });
+    const b = parse(req.body) || {};
+    const p = await payments.getPayment(db, String(b.order_id || ""));
+    res.json(await viaQuery(req, p, "cryptomus"));
+  }));
+  r.post("/api/webhooks/binancepay", raw, wrap(async (req, res) => {
+    if (!(cfg.binancepay && cfg.binancepay.secret)) return res.status(503).json({ returnCode: "FAIL", returnMessage: "not_configured" });
+    const b = parse(req.body) || {};
+    let d = b.data; if (typeof d === "string") { try { d = JSON.parse(d); } catch { d = {}; } }
+    const p = d && d.merchantTradeNo ? await payments.getByGatewayRef(db, String(d.merchantTradeNo)) : null;
+    const out = await viaQuery(req, p, "binancepay");
+    if (out.error) return res.status(502).json({ returnCode: "FAIL", returnMessage: "retry" }); // Binance reintenta
+    res.json({ returnCode: "SUCCESS", returnMessage: null });
+  }));
+  r.post("/api/webhooks/mercadopago", raw, wrap(async (req, res) => {
+    if (!(cfg.mercadopago && cfg.mercadopago.accessToken)) return res.status(503).json({ error: "not_configured" });
+    const b = parse(req.body) || {}, q = req.query || {};
+    const type = String(b.type || b.topic || q.type || q.topic || "");
+    const mpId = String((b.data && b.data.id) || q["data.id"] || q.id || "");
+    if (type !== "payment" || !/^\d{1,20}$/.test(mpId)) return res.json({ ok: true, ignored: type || "no_type" });
+    let mp; try { mp = await gateways.mercadoPagoLookup(cfg, fetchImpl || fetch, mpId); } catch (e) { return res.status(502).json({ error: e.message }); } // MP reintenta
+    const p = mp && mp.external_reference ? await payments.getPayment(db, String(mp.external_reference)) : null;
+    res.json(await viaQuery(req, p, "mercadopago", mpId));
+  }));
+
   // --- WhatsApp (API oficial de Meta) ---
   // Meta verifica la URL con un GET (hub.verify_token = el token de verificación del panel) y luego envía los mensajes
   // por POST firmados con el App secret (X-Hub-Signature-256). Se guardan y el bot de WhatsApp los procesa.

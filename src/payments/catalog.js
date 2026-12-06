@@ -59,6 +59,7 @@ async function orderView(db, cfg, p, lang) {
     automatic: methods.isGateway(p.method_type), payment_url: p.gateway ? p.gateway.url : null, expires_at: p.expires_at, reference: p.reference || "",
     reject_reason: p.reject_reason || "", subscription_url: null, subscription_id: p.subscription_id || null,
     renew_mode: p.renew_mode || (p.subscription_id ? "keep" : "new"), replaces_subscription_id: p.replaces_subscription_id || null, carryover_days: p.carryover_days || 0,
+    list_amount: p.list_amount || p.amount, discount: p.discount ? { code: p.discount.code, origin: p.discount.origin, kind: p.discount.kind, value: p.discount.value, off: p.discount.off } : null,
     evidence_file: p.evidence_file ? { mime: p.evidence_file.mime, size: p.evidence_file.size, at: p.evidence_file.at } : null, createdAt: p.createdAt,
   };
   if (p.fulfillment === "done" && p.subscription_id) {

@@ -1,4 +1,4 @@
-// Pasarelas de pago automáticas: NOWPayments y CryptoBot. Crean la factura y verifican los webhooks.
+// Pasarelas de pago automáticas: NOWPayments, CryptoBot, Cryptomus, Binance Pay y Mercado Pago. Crean la factura y verifican los webhooks.
 // Regla de seguridad: sin firma válida NO se confirma nada (el sistema anterior aceptaba pagos sin firma si faltaba la clave).
 const crypto = require("crypto");
 
@@ -78,11 +78,103 @@ function verifyCryptoBot(token, rawBody, header) {
   return safeEqualHex(cryptobotSignature(token, rawBody), String(header).toLowerCase());
 }
 
+// ---- Cryptomus ----
+// Firma: md5(base64(cuerpo JSON exacto) + API key) en la cabecera "sign"; "merchant" = UUID del comercio.
+function cryptomusSign(apiKey, raw) { return crypto.createHash("md5").update(Buffer.from(raw).toString("base64") + apiKey).digest("hex"); }
+async function cryptomusCall(cfg, fetchImpl, path, body) {
+  const raw = JSON.stringify(body);
+  const json = await call(fetchImpl, cfg, `https://api.cryptomus.com${path}`, {
+    method: "POST", body: raw, headers: { merchant: cfg.cryptomus.merchant, sign: cryptomusSign(cfg.cryptomus.apiKey, raw), "content-type": "application/json" },
+  });
+  if (!json || json.state !== 0 || !json.result) throw gerr(`Cryptomus: ${(json && (json.message || JSON.stringify(json.errors || ""))) || "respuesta inválida"}`.slice(0, 200));
+  return json.result;
+}
+async function createCryptomusInvoice({ cfg, fetchImpl, payment }) {
+  const back = `${cfg.portalUrl || cfg.publicBaseUrl}/pedido/${payment.id}`;
+  const r = await cryptomusCall(cfg, fetchImpl, "/v1/payment", {
+    amount: Number(payment.amount).toFixed(2), currency: "USD", order_id: payment.id, lifetime: 3600,
+    url_callback: `${cfg.publicBaseUrl}/api/webhooks/cryptomus`, url_return: back, url_success: back,
+  });
+  if (!r.uuid || !r.url) throw gerr("Cryptomus no devolvió la factura");
+  return { provider: "cryptomus", ref: String(r.uuid), url: String(r.url) };
+}
+// Estado real del pago, preguntado a Cryptomus con nuestra clave (el webhook solo dice «mira esta orden»).
+async function cryptomusStatus(cfg, fetchImpl, payment) {
+  const r = await cryptomusCall(cfg, fetchImpl, "/v1/payment/info", { order_id: payment.id });
+  const paid = ["paid", "paid_over"].includes(String(r.payment_status || r.status)) && String(r.order_id) === payment.id;
+  return { paid, ok_amount: String(r.currency || "").toUpperCase() === "USD" && Number(r.amount) + 0.005 >= payment.amount, ref: r.uuid || null, raw_status: r.payment_status || r.status };
+}
+
+// ---- Binance Pay ----
+// Firma: HMAC-SHA512(timestamp \n nonce \n cuerpo \n, secret) en MAYÚSCULAS; certificado = API key.
+function binanceSign(secret, ts, nonce, raw) { return crypto.createHmac("sha512", secret).update(`${ts}\n${nonce}\n${raw}\n`).digest("hex").toUpperCase(); }
+async function binanceCall(cfg, fetchImpl, path, body) {
+  const raw = JSON.stringify(body), ts = String(Date.now());
+  const nonce = Array.from(crypto.randomBytes(32), (b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[b % 52]).join("");
+  const json = await call(fetchImpl, cfg, `https://bpay.binanceapi.com${path}`, {
+    method: "POST", body: raw, headers: { "content-type": "application/json", "BinancePay-Timestamp": ts, "BinancePay-Nonce": nonce,
+      "BinancePay-Certificate-SN": cfg.binancepay.apiKey, "BinancePay-Signature": binanceSign(cfg.binancepay.secret, ts, nonce, raw) },
+  });
+  if (!json || json.status !== "SUCCESS" || !json.data) throw gerr(`Binance Pay: ${(json && (json.errorMessage || json.code)) || "respuesta inválida"}`.slice(0, 200));
+  return json.data;
+}
+const binanceTradeNo = (id) => String(id).replace(/-/g, "").slice(0, 32); // solo letras y números, máx. 32
+async function createBinanceInvoice({ cfg, fetchImpl, payment, description }) {
+  const back = `${cfg.portalUrl || cfg.publicBaseUrl}/pedido/${payment.id}`;
+  const d = await binanceCall(cfg, fetchImpl, "/binancepay/openapi/v3/order", {
+    env: { terminalType: "WEB" }, merchantTradeNo: binanceTradeNo(payment.id), orderAmount: Number(Number(payment.amount).toFixed(2)), currency: cfg.binancepay.currency || "USDT",
+    description: String(description || "VPN").slice(0, 250), goodsDetails: [{ goodsType: "02", goodsCategory: "Z000", referenceGoodsId: String(payment.plan_id || "vpn").slice(0, 32), goodsName: String(description || "VPN").slice(0, 250) }],
+    returnUrl: back, webhookUrl: `${cfg.publicBaseUrl}/api/webhooks/binancepay`, orderExpireTime: Date.now() + 3600e3,
+  });
+  if (!d.checkoutUrl) throw gerr("Binance Pay no devolvió el enlace de pago");
+  return { provider: "binancepay", ref: binanceTradeNo(payment.id), url: String(d.universalUrl || d.checkoutUrl), prepay_id: d.prepayId ? String(d.prepayId) : null };
+}
+async function binanceStatus(cfg, fetchImpl, payment) {
+  const d = await binanceCall(cfg, fetchImpl, "/binancepay/openapi/v2/order/query", { merchantTradeNo: binanceTradeNo(payment.id) });
+  return { paid: d.status === "PAID" && d.merchantTradeNo === binanceTradeNo(payment.id), ok_amount: String(d.currency || "") === (cfg.binancepay.currency || "USDT") && Number(d.orderAmount) + 0.005 >= payment.amount, ref: d.transactionId || d.prepayId || null, raw_status: d.status };
+}
+
+// ---- Mercado Pago (Checkout Pro) ----
+async function mpCall(cfg, fetchImpl, path, { method = "GET", body } = {}) {
+  return call(fetchImpl, cfg, `https://api.mercadopago.com${path}`, { method, headers: { authorization: `Bearer ${cfg.mercadopago.accessToken}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+}
+async function createMercadoPagoInvoice({ cfg, fetchImpl, payment, description }) {
+  const back = `${cfg.portalUrl || cfg.publicBaseUrl}/pedido/${payment.id}`;
+  const j = await mpCall(cfg, fetchImpl, "/checkout/preferences", { method: "POST", body: {
+    items: [{ id: String(payment.plan_id || "vpn"), title: String(description || "VPN").slice(0, 250), quantity: 1, unit_price: Number(Number(payment.amount).toFixed(2)), currency_id: payment.currency }],
+    external_reference: payment.id, notification_url: `${cfg.publicBaseUrl}/api/webhooks/mercadopago`,
+    back_urls: { success: back, pending: back, failure: back }, auto_return: "approved",
+    expires: true, expiration_date_to: new Date(Date.now() + 24 * 3600e3).toISOString(),
+  } });
+  if (!j || !j.id || !j.init_point) throw gerr("Mercado Pago no devolvió el enlace de pago");
+  return { provider: "mercadopago", ref: String(j.id), url: String(j.init_point) };
+}
+const mpOk = (p, payment) => p && p.status === "approved" && String(p.external_reference) === payment.id;
+async function mercadoPagoStatus(cfg, fetchImpl, payment, mpPaymentId) {
+  let list;
+  if (mpPaymentId) list = [await mpCall(cfg, fetchImpl, `/v1/payments/${encodeURIComponent(mpPaymentId)}`)];
+  else list = ((await mpCall(cfg, fetchImpl, `/v1/payments/search?external_reference=${encodeURIComponent(payment.id)}&sort=date_created&criteria=desc`)) || {}).results || [];
+  const p = list.find((x) => mpOk(x, payment)) || list[0] || null;
+  return { paid: mpOk(p, payment), ok_amount: !!p && String(p.currency_id) === payment.currency && Number(p.transaction_amount) + 0.005 >= payment.amount, ref: p && p.id ? String(p.id) : null, raw_status: p ? p.status : "none", external_reference: p ? p.external_reference : null };
+}
+async function mercadoPagoLookup(cfg, fetchImpl, mpPaymentId) { return mpCall(cfg, fetchImpl, `/v1/payments/${encodeURIComponent(mpPaymentId)}`); }
+
+// Consulta el estado de una orden automática en su pasarela (webhook perdido o el cliente vuelve antes de que llegue).
+async function gatewayStatus(cfg, fetchImpl, payment, extra) {
+  if (payment.method_type === "cryptomus") return cryptomusStatus(cfg, fetchImpl, payment);
+  if (payment.method_type === "binancepay") return binanceStatus(cfg, fetchImpl, payment);
+  if (payment.method_type === "mercadopago") return mercadoPagoStatus(cfg, fetchImpl, payment, extra);
+  return null;
+}
+
 async function createInvoice(cfg, fetchImpl, type, payment, description) {
   const args = { cfg, fetchImpl, payment, description };
   if (type === "nowpayments") return createNowPaymentsInvoice(args);
   if (type === "cryptobot") return createCryptoBotInvoice(args);
+  if (type === "cryptomus") return createCryptomusInvoice(args);
+  if (type === "binancepay") return createBinanceInvoice(args);
+  if (type === "mercadopago") return createMercadoPagoInvoice(args);
   throw gerr(`pasarela desconocida: ${type}`, 400);
 }
 
-module.exports = { createInvoice, verifyNowPayments, nowpaymentsSignature, verifyCryptoBot, cryptobotSignature, sortDeep };
+module.exports = { gatewayStatus, mercadoPagoLookup, cryptomusSign, binanceSign, binanceTradeNo, createInvoice, verifyNowPayments, nowpaymentsSignature, verifyCryptoBot, cryptobotSignature, sortDeep };

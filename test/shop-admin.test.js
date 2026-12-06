@@ -83,6 +83,7 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
   // Página con metadatos ya puestos (para Google y las vistas previas de Telegram/WhatsApp)
   const h = await s.call("/api/shop/html?p=/", { headers: { "x-forwarded-host": "vpnshop.carlosvm.me", "accept-language": "es-PE,es" } });
   assert.equal(h.status, 200);
+  assert.equal((await s.call("/api/shop/html?p=/", { method: "HEAD", headers: { "x-forwarded-host": "vpnshop.carlosvm.me" } })).status, 200, "HEAD (monitores como UptimeRobot) también responde");
   assert.match(h.text, /<html lang="es" dir="ltr">/); assert.match(h.text, /<title>SVION — VPN<\/title>/); assert.match(h.text, /<meta name="description" content="VPN para Perú y Rusia">/);
   assert.match(h.text, /og:image" content="https:\/\/vpnshop\.carlosvm\.me\/api\/shop\/assets\/logo\?v=/); assert.match(h.text, /hreflang="ru"/); assert.match(h.text, /main-ABC\.js/);
   assert.equal((h.text.match(/<title>/g) || []).length, 1);

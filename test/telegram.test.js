@@ -214,7 +214,7 @@ test("registro en el bot: país sugerido por idioma (no por teléfono), lista co
   assert.ok(s.buttons().includes("p:mensual"), "y sigue directo a los planes de su país");
   // un teclado fijo cancela cualquier paso a medias
   await s.say("📝 Crear cuenta"); await s.say("🆘 Soporte"); assert.match(s.last().text, /Soporte/);
-  await s.say("/start"); assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "💰 Mis pagos"], ["🆘 Soporte", "🌍 Idioma"], ["🔐 Acceso web"]], "registrado sin VPN");
+  await s.say("/start"); assert.deepEqual(s.last().keyboard, [["🌐 Ver planes", "💰 Mis pagos"], ["🆘 Soporte", "🌍 Idioma"], ["🔐 Acceso web", "🎁 Invita y gana"]], "registrado sin VPN");
 });
 
 test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admin ve su panel con contadores", async (t) => {
@@ -227,7 +227,7 @@ test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admi
   await s.say("💰 Mis pagos"); assert.match(s.last().text, /🔎/); assert.match(s.last().text, /18 PEN/);
   await s.call(`/api/payments/${id}/confirm`, { method: "POST", token: await s.adm() });
   await s.say("/start");
-  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma", "🔐 Acceso web"]], "con VPN: menú completo");
+  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma", "🔐 Acceso web"], ["🎁 Invita y gana"]], "con VPN: menú completo");
   await s.say("📊 Mi VPN"); assert.match(s.last().text, /Estado: activa/); assert.match(s.last().text, /quedan \d+ días/);
   await s.say("📲 Config y QR"); assert.ok(s.last().photo, "una sola suscripción: manda enlace + QR directo"); assert.match(s.last().text, /\/s\//);
   await s.say("⚙️ Gestionar"); assert.deepEqual(s.buttons(), ["m:buy", "m:cfg", "m:help"]);
@@ -250,7 +250,7 @@ test("registro por la API: país obligatorio y válido, no duplica clientes, el 
 
 test("soporte: guía por sistema, mensaje al admin con botón Responder, respuesta al cliente, límite por hora y orden duplicada reutilizada", async (t) => {
   const s = await boot(t, { supportUrl: "https://t.me/soporte" }, { admins: ["900001"] });
-  await s.say("🆘 Soporte"); assert.deepEqual(s.buttons(), ["sp:guide", "sp:ct", "sp:msg"], "contactar pasa por el bot (ficha previa a soporte)");
+  await s.say("🆘 Soporte"); assert.deepEqual(s.buttons(), ["fq:list", "sp:guide", "sp:ct", "sp:msg"], "contactar pasa por el bot (ficha previa a soporte)");
   await s.tap("sp:guide"); assert.deepEqual(s.buttons(), ["gd:android", "gd:ios", "gd:windows", "gd:macos"]);
   await s.tap("gd:ios"); assert.match(s.last().text, /Streisand/);
   await s.tap("sp:msg"); await s.say("Mi VPN no conecta en Wi-Fi");
@@ -534,4 +534,37 @@ test("bot: «🔐 Acceso web» da un enlace de un solo uso y los códigos/avisos
   await s.db.collection("outbox").insertOne({ id: "pc1", key: "pcode|x", kind: "portal_code", channel: "telegram", to: "111", lang: "ru", text: "123456", meta: { device: "Chrome · Android" }, client_id: c.id, state: "pending", attempts: 0, createdAt: new Date() });
   await s.bot.pump();
   assert.match(s.out.filter((o) => o.chat === "111").pop().text, /Код для входа в личный кабинет: 123456\nУстройство: Chrome · Android/);
+});
+
+test("bot: cupón al comprar e «Invita y gana» con enlace de referido", async (t) => {
+  const s = await boot(t, {}, {});
+  await s.call("/api/promo/coupons", { method: "POST", token: await s.adm(), body: { code: "BOT20", kind: "percent", value: 20 } });
+  await s.say("🌐 Ver planes"); assert.ok(s.buttons().includes("cp:ask"), "botón de cupón en los planes");
+  await s.tap("cp:ask"); await s.say("noexiste"); assert.ok(s.out.some((m) => /❌/.test(m.text)));
+  await s.tap("cp:ask"); await s.say("bot20"); assert.ok(s.out.some((m) => /BOT20.*20%/.test(m.text)));
+  await s.tap("p:mensual"); await s.tap("y:yape");
+  const p = (await s.db.collection("payments").find({}).toArray())[0];
+  assert.equal(p.amount, 14.4); assert.equal(p.discount.code, "BOT20"); assert.match(s.last().text, /Descuento aplicado: −3\.6 PEN \(cupón\)/);
+  await s.say("🎁 Invita y gana");
+  const me = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  assert.match(s.last().text, new RegExp(`Tu código: ${me.ref_code}`));
+  // Abrir el propio enlace no hace nada raro (no puede invitarse a sí mismo).
+  await s.say(`/start ref_${me.ref_code}`); assert.equal((await s.db.collection("clients").findOne({ telegram_id: 111 })).referred_by, undefined);
+});
+
+test("bot: preguntas frecuentes en Soporte y respuestas rápidas del admin con /atajo", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  await require("../src/support").seedFaq(s.db);
+  await s.say("🆘 Soporte"); await s.tap("fq:list");
+  assert.match(s.last().text, /Preguntas frecuentes/); assert.equal(s.buttons()[0], "fq:0");
+  await s.tap("fq:0"); assert.match(s.last().text, /¿Cómo me conecto\?/);
+  await s.call("/api/quick-replies", { method: "POST", token: await s.adm(), body: { shortcut: "hola", title: "Saludo", texts: { es: "Hola {name}, ¿en qué te ayudo?" } } });
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  await s.adminTap(`ap:cm:${c.id}`);
+  await s.adminSay("/atajos"); assert.match(s.last().text, /\/hola — Saludo/);
+  await s.adminSay("/hola");
+  const sent = await s.db.collection("messages").findOne({ client_id: c.id, direction: "out" });
+  assert.equal(sent.text, `Hola ${c.name}, ¿en qué te ayudo?`);
+  assert.equal((await s.call("/api/shop/faq?lang=ru")).status, 200);
+  assert.match((await (await s.call("/api/shop/faq?lang=ru")).json()).faq[0].q, /Как подключиться/);
 });

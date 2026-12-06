@@ -14,6 +14,7 @@ const CFG = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", suppor
 
 async function boot(t) {
   const db = memDb(); await rolesSvc.seedRoles(db);
+  await db.collection("settings").insertOne({ id: "promo", renewal: { enabled: false } }); // aquí se prueban solo los avisos de vencimiento
   for (const [e, r] of [["admin@test.com", "admin"], ["soporte@test.com", "support"]]) await auth.createUser(db, { email: e, password: PW, role: r });
   const app = createApp({ repo: {}, providers: {}, cfg: CFG, db });
   const server = await new Promise((res) => { const s = app.listen(0, () => res(s)); });

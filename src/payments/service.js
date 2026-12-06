@@ -36,6 +36,34 @@ function usdPrice(plan, country) {
   throw err("Este plan no tiene precio en USD: no se puede pagar con una pasarela cripto (usa un método manual)");
 }
 
+// Mercado Pago cobra en la moneda de su cuenta (PEN en Perú): el precio del país si ya está en esa moneda, o convertido
+// con el tipo de cambio de Finanzas (redondeado hacia arriba a 0.10). Sin tipo de cambio no se ofrece.
+async function localPrice(db, plan, country, cur) {
+  const p = plans.priceFor(plan, country);
+  if (p.currency === cur && p.amount > 0) return p;
+  if (plan.price && plan.price.currency === cur && plan.price.amount > 0) return plan.price;
+  const fin = require("../finance");
+  const conv = fin.converter(await fin.settings(db));
+  const v = conv(p.amount, p.currency, new Date().toISOString().slice(0, 10), cur);
+  if (!(v > 0)) throw err(`Este plan no tiene precio en ${cur} ni tipo de cambio ${p.currency}→${cur} (agrégalo en Finanzas → Configuración)`);
+  return { amount: Math.ceil(v * 10) / 10, currency: cur };
+}
+
+// Pagos automáticos: pregunta a la pasarela si ya se pagó (por si el webhook no llegó) y, si es así, lo confirma.
+// Se limita a una consulta cada 20 s por orden.
+const lastSync = new Map();
+async function syncGateway(db, cfg, p, { fetchImpl, force = false } = {}) {
+  if (!p || !methods.isGateway(p.method_type) || !OPEN.includes(p.state)) return null;
+  if (!["cryptomus", "binancepay", "mercadopago"].includes(p.method_type) || !methods.gatewayReady(cfg, p.method_type)) return null;
+  const last = lastSync.get(p.id) || 0;
+  if (!force && Date.now() - last < 20e3) return null;
+  lastSync.set(p.id, Date.now()); if (lastSync.size > 5000) lastSync.clear();
+  let st; try { st = await gateways.gatewayStatus(cfg, fetchImpl || fetch, p); } catch (e) { return { error: e.message }; }
+  if (!st || !st.paid || !st.ok_amount) return { paid: false, status: st && st.raw_status };
+  const out = await confirmPayment(db, cfg, p.id, { by: p.method_type, via: p.method_type, gateway_ref: st.ref || undefined, fetchImpl });
+  return { paid: true, first: out.first };
+}
+
 const tgUser = (d) => { const u = String((d && d.telegram_username) || "").trim().replace(/^@/, ""); return /^[A-Za-z0-9_]{3,32}$/.test(u) ? u : ""; };
 
 // Busca al cliente por client_id o por sus contactos. NO lo crea: el alta se hace al final, cuando la orden ya es válida.
@@ -91,14 +119,17 @@ async function createOrder(db, cfg, input, ctx = {}) {
     if (renew.status === "revoked") throw err("Esa suscripción ya fue revocada");
   }
 
-  const price = automatic ? usdPrice(plan, country) : plans.priceFor(plan, country);
+  const price = !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : usdPrice(plan, country);
   if (!(price.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
+  // Descuento: el cupón escrito, uno personal (oferta de renovación) o el de referido en su primera compra; el mayor.
+  const discount = await require("../promo").resolve(db, { code: input.coupon ? String(input.coupon) : "", client: known, plan_id: plan.id, mode, currency: price.currency, amount: money(price.amount) });
   const lang = normalize(input.lang) || (known && known.lang) || cfg.defaultLocale;
   const now = new Date();
   const payment = {
     id: crypto.randomUUID(), client_id: known ? known.id : null, plan_id: plan.id,
     plan_snapshot: { names: plan.names, duration_days: plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
-    country, amount: money(price.amount), currency: price.currency,
+    country, amount: discount ? discount.amount : money(price.amount), currency: price.currency,
+    list_amount: money(price.amount), discount: discount || null,
     method_id: method.id, method_type: method.type,
     method_snapshot: { names: method.names, details: method.details || {}, instructions: method.instructions || {} },
     renew_mode: mode, subscription_id: mode === "keep" ? renew.id : null, replaces_subscription_id: mode === "replace" ? renew.id : null,
@@ -150,6 +181,7 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
   const first = !!r.matchedCount; // solo quien cambió el estado "gana"
   const fulfilled = await fulfill(db, cfg, id, { fetchImpl });
   const out = await getPayment(db, id);
+  if (first) { try { await require("../promo").afterPaid(db, cfg, out, { fetchImpl }); } catch (e) { console.error("[promo] después del pago:", e.message); } }
   changed(out, "paid");
   return { payment: out, first, fulfillment: fulfilled };
 }
@@ -223,6 +255,7 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
     }
     if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
     await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", updatedAt: new Date() } });
+    try { await require("../promo").applyCredit(db, cfg, p.client_id, sub.id, { fetchImpl }); } catch (e) { console.error("[promo] días a favor:", e.message); }
     try { await notify.enqueueOrderEvent(db, cfg, await getPayment(db, id), "delivered"); } catch (e) { console.error("[notify] entrega:", e.message); }
     return { ok: true, subscription_id: sub.id };
   } catch (e) {
@@ -248,4 +281,4 @@ async function listPayments(db, { state, client_id, q, limit = 200 } = {}) {
 
 const present = ({ _id, ...p }) => ({ ...p, state_effective: effectiveState(p) });
 
-module.exports = { createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, findClient, RENEW_MODES, OPEN };
+module.exports = { syncGateway, localPrice, createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, findClient, RENEW_MODES, OPEN };

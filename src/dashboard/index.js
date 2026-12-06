@@ -17,6 +17,7 @@ const CATALOG = [
   { id: "payments_kpis", perm: "payments", size: 2 },
   { id: "clients_kpis", perm: "clients", size: 2 },
   { id: "inbox", perm: "messages", size: 2 },
+  { id: "usage_kpis", perm: "usage", size: 2 },
   { id: "finance_chart", perm: "finance", size: 2 },
   { id: "sales_daily", perm: "payments", size: 2 },
   { id: "subs_status", perm: "subscriptions", size: 1 },
@@ -67,7 +68,7 @@ function countBy(list, key, top = 8) {
   return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, top);
 }
 
-async function build(db, cfg, role, { lang = "es", now = Date.now() } = {}) {
+async function build(db, cfg, role, { lang = "es", now = Date.now(), user = null } = {}) {
   const ids = await widgetsFor(db, role), need = new Set(ids);
   const cache = {};
   const load = (name, q = {}) => (cache[name + JSON.stringify(q)] ||= db.collection(name).find(q).toArray());
@@ -170,13 +171,21 @@ async function build(db, cfg, role, { lang = "es", now = Date.now() } = {}) {
       for (const m of msgs) { if (seen.has(m.client_id)) continue; seen.add(m.client_id); last.push(m); if (last.length >= 6) break; }
       add(id, { kind: "list", link: "/inbox", badge: new Set(unread.map((m) => m.client_id)).size, items: last.map((m) => ({ text: (cm.get(m.client_id) || {}).name || "—", sub: String(m.text || (m.media ? "📎" : "")).slice(0, 80), right: dayOf(m.createdAt) === today ? new Date(m.createdAt).toISOString().slice(11, 16) + " UTC" : dayOf(m.createdAt), tone: m.read === false ? "warn" : "", link: "/inbox" })) });
     } else if (id === "agenda") {
-      const cal = require("../monitor/calendar"); const ev = (await cal.list(db)).filter((e) => !e.done && e.date);
+      const cal = require("../monitor/calendar"); const ev = (await cal.list(db, user || { id: null, role })).filter((e) => !e.done && e.date);
       const over = ev.filter((e) => e.date < today), next = ev.filter((e) => e.date >= today);
       add(id, { kind: "list", link: "/calendar", badge: over.length || 0, items: [...over, ...next].slice(0, 8).map((e) => { const d = Math.round((Date.parse(e.date) - Date.parse(today)) / DAY);
         return { text: e.title, sub: e.date, right: `${d} d`, tone: d < 0 ? "bad" : d <= 7 ? "warn" : "", link: "/calendar" }; }) });
     } else if (id === "monitor") {
       const rows = await load("monitor"), bad = rows.filter((r) => r.ok === false);
       add(id, { kind: "status", link: "/monitor", ok: rows.length - bad.length, fail: bad.length, items: bad.slice(0, 8).map((r) => ({ text: r.title, sub: r.detail, tone: "bad", link: "/monitor" })) });
+    } else if (id === "usage_kpis") {
+      const o = await require("../usage").overview(db, cfg, { days: 1, now });
+      const gb = (b) => `${(b / 1024 ** 3).toFixed(1)} GB`;
+      add(id, { kind: "kpis", link: "/usage", items: [
+        { label: "dash.k.onlineNow", value: o.kpis.online_now, tone: "good", sub: `${o.kpis.online_24h} / 24 h` },
+        { label: "dash.k.trafficToday", value: gb(o.kpis.today) },
+        { label: "dash.k.neverConnected", value: o.kpis.never + o.kpis.inactive, tone: o.kpis.never + o.kpis.inactive ? "warn" : "" },
+        { label: "dash.k.usageFlags", value: o.kpis.abuse + o.kpis.devices + o.kpis.traffic, tone: o.kpis.abuse ? "bad" : "" }] });
     } else if (id === "activity") {
       const logs = await db.collection("audit_log").find({}).sort({ at: -1 }).limit(10).toArray();
       const users = new Map((await load("users")).map((u) => [u.id, u.email || u.name]));

@@ -1,9 +1,21 @@
 // Agenda del panel: renovaciones (tokens, claves, dominios), comprobaciones pendientes y tareas.
 // Cada evento puede avisar a los admins N días antes (por Telegram, WhatsApp y correo, como las alertas).
+// Visibilidad de cada evento: "private" (solo quien lo creó), "roles" (los roles elegidos + quien lo creó) o "shared"
+// (todos los que tienen acceso a la Agenda). Los eventos antiguos sin visibilidad quedan como "solo administradores".
 const crypto = require("crypto");
 
 const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
 const CATEGORIES = ["renewal", "check", "task", "other"];
+const VISIBILITY = ["private", "roles", "shared"];
+const LEGACY = { visibility: "roles", roles: ["admin"] };
+const vis = (e) => (VISIBILITY.includes(e.visibility) ? { visibility: e.visibility, roles: e.roles || [] } : LEGACY);
+// ¿Puede este usuario ver el evento? Sin usuario = el propio sistema (avisos, pruebas): ve todo.
+function canSee(e, user) {
+  if (!user) return true;
+  if (e.by && e.by === user.id) return true;
+  const v = vis(e);
+  return v.visibility === "shared" || (v.visibility === "roles" && v.roles.includes(user.role));
+}
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const col = (db) => db.collection("calendar_events");
 const today = (now = Date.now()) => new Date(now - 5 * 3600e3).toISOString().slice(0, 10); // día en Lima (UTC-5)
@@ -40,42 +52,59 @@ function clean(b, cur = {}) {
     out.remind = [...new Set(list)].sort((a, b2) => b2 - a);
   }
   if (b.done !== undefined) out.done = b.done === true;
+  if (b.visibility !== undefined) {
+    if (!VISIBILITY.includes(b.visibility)) throw err("Visibilidad inválida");
+    out.visibility = b.visibility;
+    const roles = b.visibility === "roles" ? [...new Set((Array.isArray(b.roles) ? b.roles : []).map((x) => String(x).toLowerCase()))].filter((x) => /^[a-z0-9_]{1,32}$/.test(x)).slice(0, 20) : [];
+    if (b.visibility === "roles" && !roles.length) throw err("Elige al menos un rol que pueda ver el evento");
+    out.roles = roles;
+  }
   return out;
 }
-const view = (e) => ({ id: e.id, title: e.title, date: e.date || null, notes: e.notes || "", category: e.category || "other", remind: e.remind || [], done: !!e.done, done_at: e.done_at || null, seed: e.seed_key || null, createdAt: e.createdAt, updatedAt: e.updatedAt });
+const view = (e) => ({ id: e.id, ...vis(e), owner: e.by || null, title: e.title, date: e.date || null, notes: e.notes || "", category: e.category || "other", remind: e.remind || [], done: !!e.done, done_at: e.done_at || null, seed: e.seed_key || null, createdAt: e.createdAt, updatedAt: e.updatedAt });
 
-async function list(db) {
-  const rows = await col(db).find({}).toArray();
+async function list(db, user = null) {
+  const rows = (await col(db).find({}).toArray()).filter((e) => canSee(e, user));
   return rows.map(view).sort((a, b) => (a.date || "9999") < (b.date || "9999") ? -1 : (a.date || "9999") > (b.date || "9999") ? 1 : String(a.title).localeCompare(String(b.title)));
 }
 async function create(db, b, { by = null, now = Date.now() } = {}) {
   const v = clean(b || {});
+  if (!v.visibility) Object.assign(v, by ? { visibility: "private", roles: [] } : { ...LEGACY }); // sin usuario (sistema): solo admins
   const doc = { id: crypto.randomUUID(), date: null, notes: "", category: "other", remind: [], done: false, done_at: null, reminded: [], ...v, by, createdAt: new Date(now), updatedAt: new Date(now) };
   await col(db).insertOne(doc);
   return view(doc);
 }
-async function update(db, id, b, { now = Date.now() } = {}) {
+// user: quien edita (null = sistema). manage: puede cambiar la visibilidad de eventos ajenos (admin).
+async function update(db, id, b, { now = Date.now(), user = null, manage = false } = {}) {
   const cur = await col(db).findOne({ id });
-  if (!cur) throw err("No existe ese evento", "NOT_FOUND");
+  if (!cur || !canSee(cur, user)) throw err("No existe ese evento", "NOT_FOUND");
   const v = clean(b || {}, cur);
+  if (v.visibility !== undefined && user && !manage && cur.by !== user.id) {
+    const same = v.visibility === vis(cur).visibility && JSON.stringify(v.roles) === JSON.stringify(vis(cur).roles);
+    if (!same) throw err("Solo quien creó el evento (o un administrador) puede cambiar quién lo ve");
+    delete v.visibility; delete v.roles;
+  }
   if (v.done !== undefined) v.done_at = v.done ? new Date(now) : null;
   if (v.date !== undefined && v.date !== cur.date) v.reminded = []; // fecha nueva: los avisos vuelven a salir
   await col(db).updateOne({ id }, { $set: { ...v, updatedAt: new Date(now) } });
   return view(await col(db).findOne({ id }));
 }
-async function remove(db, id) {
-  if (!(await col(db).findOne({ id }))) throw err("No existe ese evento", "NOT_FOUND");
+async function remove(db, id, { user = null } = {}) {
+  const cur = await col(db).findOne({ id });
+  if (!cur || !canSee(cur, user)) throw err("No existe ese evento", "NOT_FOUND");
   await col(db).deleteOne({ id });
 }
 // Carga los eventos iniciales una sola vez (si luego se borran, no vuelven).
 async function seed(db, { now = Date.now() } = {}) {
+  // Eventos anteriores a la visibilidad: quedan como "solo administradores" (se puede cambiar en cada evento).
+  for (const e of await col(db).find({}).toArray()) if (!VISIBILITY.includes(e.visibility)) await col(db).updateOne({ id: e.id }, { $set: { ...LEGACY } });
   const s = db.collection("settings");
   if (await s.findOne({ id: "calendar" })) return 0;
   let n = 0;
   for (const e of SEED) {
     if (await col(db).findOne({ seed_key: e.key })) continue;
     const { key, ...rest } = e;
-    await col(db).insertOne({ id: crypto.randomUUID(), date: null, remind: [], done: false, done_at: null, reminded: [], ...rest, seed_key: key, by: "sistema", createdAt: new Date(now), updatedAt: new Date(now) });
+    await col(db).insertOne({ id: crypto.randomUUID(), date: null, remind: [], done: false, done_at: null, reminded: [], ...rest, ...LEGACY, seed_key: key, by: "sistema", createdAt: new Date(now), updatedAt: new Date(now) });
     n++;
   }
   await s.insertOne({ id: "calendar", seeded_at: new Date(now) });
@@ -84,10 +113,14 @@ async function seed(db, { now = Date.now() } = {}) {
 
 // Avisos que tocan hoy: «faltan N días» (y el mismo día con 0). Si el servidor estuvo apagado ese día, sale al volver
 // mientras la fecha no haya pasado. Devuelve [{ event, days }] y los marca como enviados.
+// Los avisos llegan a los canales de los administradores: un evento privado de otro usuario (o de roles sin admin)
+// no se avisa por ahí, para no revelarlo; se ve igual en su Agenda.
 async function due(db, { now = Date.now() } = {}) {
   const t = today(now), out = [];
+  const admins = new Map((await db.collection("users").find({}).toArray()).map((u) => [u.id, u.role]));
   for (const e of await col(db).find({ done: false }).toArray()) {
     if (!e.date) continue;
+    if (!canSee(e, { id: e.by && admins.get(e.by) === "admin" ? e.by : "__", role: "admin" })) continue;
     const left = daysBetween(t, e.date);
     if (left < 0) continue;
     const sent = new Set(e.reminded || []);
@@ -100,4 +133,4 @@ async function due(db, { now = Date.now() } = {}) {
   return out;
 }
 
-module.exports = { list, create, update, remove, seed, due, today, daysBetween, SEED, CATEGORIES };
+module.exports = { list, create, update, remove, seed, due, today, daysBetween, canSee, SEED, CATEGORIES, VISIBILITY };

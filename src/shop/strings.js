@@ -53,6 +53,9 @@ module.exports = {
     "how.3": "Activamos tu servicio y recibes tu acceso al instante",
     "footer.support": "Soporte",
     "footer.bot": "Bot de Telegram",
+    "footer.whatsapp": "Comprar por WhatsApp",
+
+    "footer.faq": "Preguntas frecuentes",
     "common.error": "Algo salió mal. Inténtalo de nuevo.",
     "common.loading": "Cargando…",
     "common.retry": "Reintentar",
@@ -110,6 +113,9 @@ module.exports = {
     "how.3": "We activate your service and you get your access instantly",
     "footer.support": "Support",
     "footer.bot": "Telegram bot",
+    "footer.whatsapp": "Buy via WhatsApp",
+
+    "footer.faq": "FAQ",
     "common.error": "Something went wrong. Please try again.",
     "common.loading": "Loading…",
     "common.retry": "Retry",
@@ -167,6 +173,9 @@ module.exports = {
     "how.3": "Мы активируем услугу, и вы сразу получаете доступ",
     "footer.support": "Поддержка",
     "footer.bot": "Telegram-бот",
+    "footer.whatsapp": "Купить через WhatsApp",
+
+    "footer.faq": "Частые вопросы",
     "common.error": "Что-то пошло не так. Попробуйте ещё раз.",
     "common.loading": "Загрузка…",
     "common.retry": "Повторить",
@@ -224,6 +233,9 @@ module.exports = {
     "how.3": "我们开通服务，您立即获得访问",
     "footer.support": "客服",
     "footer.bot": "Telegram 机器人",
+    "footer.whatsapp": "通过 WhatsApp 购买",
+
+    "footer.faq": "常见问题",
     "common.error": "出了点问题，请重试。",
     "common.loading": "加载中…",
     "common.retry": "重试",
@@ -281,6 +293,9 @@ module.exports = {
     "how.3": "نفعّل خدمتك وتحصل على الوصول فورًا",
     "footer.support": "الدعم",
     "footer.bot": "بوت Telegram",
+    "footer.whatsapp": "اشترِ عبر واتساب",
+
+    "footer.faq": "الأسئلة الشائعة",
     "common.error": "حدث خطأ. حاول مرة أخرى.",
     "common.loading": "جارٍ التحميل…",
     "common.retry": "إعادة المحاولة",
@@ -338,6 +353,9 @@ module.exports = {
     "how.3": "हम सेवा सक्रिय करते हैं और आपको तुरंत एक्सेस मिलता है",
     "footer.support": "सहायता",
     "footer.bot": "Telegram बॉट",
+    "footer.whatsapp": "WhatsApp से खरीदें",
+
+    "footer.faq": "अक्सर पूछे जाने वाले प्रश्न",
     "common.error": "कुछ गलत हुआ। फिर से कोशिश करें।",
     "common.loading": "लोड हो रहा है…",
     "common.retry": "फिर से कोशिश करें",
@@ -395,6 +413,9 @@ module.exports = {
     "how.3": "আমরা সার্ভিস চালু করি, আপনি সাথে সাথে অ্যাক্সেস পান",
     "footer.support": "সাপোর্ট",
     "footer.bot": "Telegram বট",
+    "footer.whatsapp": "WhatsApp-এ কিনুন",
+
+    "footer.faq": "সাধারণ প্রশ্ন",
     "common.error": "কিছু ভুল হয়েছে। আবার চেষ্টা করুন।",
     "common.loading": "লোড হচ্ছে…",
     "common.retry": "আবার চেষ্টা",

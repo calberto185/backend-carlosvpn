@@ -37,7 +37,7 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
   const allow = createRateLimiter({ perMinute: 240 });
   r.use("/api/shop", (req, res, next) => {
     if (!allow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
-    if (req.method !== "GET") return res.status(405).json({ error: "method_not_allowed" });
+    if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).json({ error: "method_not_allowed" });
     res.set("Cache-Control", "public, max-age=60");
     next();
   });
@@ -55,7 +55,7 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
       logo_url: shopSettings.assetUrl(s, "logo"), favicon_url: shopSettings.assetUrl(s, "favicon"),
       sections: s.sections, strings: shopSettings.stringsFor(s, lang),
       meta: { title: s.meta.title[lang] || "", description: s.meta.description[lang] || "" },
-      support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "", portal_url: portalFor(cfg, hostOf(req)),
+      support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "", wa_url: await require("../admin/whatsappSettings").waLink(db, lang), portal_url: portalFor(cfg, hostOf(req)),
       country_hint: /^[A-Z]{2}$/.test(geo) && geo !== "XX" ? geo : null,
     };
   }

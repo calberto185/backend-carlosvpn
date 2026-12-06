@@ -12,7 +12,7 @@ function dashboardRouter({ db, cfg }) {
   const r = express.Router();
   const can = makeGuard(db);
   r.get("/api/dashboard", can("dashboard", "view"), wrap(async (req, res) => {
-    const out = await dash.build(db, cfg, req.user.role, { lang: req.user.language || req.locale || "es" });
+    const out = await dash.build(db, cfg, req.user.role, { lang: req.user.language || req.locale || "es", user: { id: req.user.id, role: req.user.role } });
     res.json({ ...out, can_config: await roleCan(db, req.user.role, "roles", "update") });
   }));
   r.get("/api/dashboard/config", can("roles", "update"), wrap(async (req, res) => res.json(await dash.configView(db))));

@@ -102,11 +102,11 @@ function cmp(a, b) {
   return String(Array.isArray(a) ? a.join(",") : a).localeCompare(String(Array.isArray(b) ? b.join(",") : b), "es", { numeric: true, sensitivity: "base" });
 }
 
-async function run(db, cfg, b = {}, { now = Date.now(), lang = "es" } = {}) {
+async function run(db, cfg, b = {}, { now = Date.now(), lang = "es", user = null } = {}) {
   const src = sourceOf(b.source);
   const q = validate(src, b);
   const types = new Map(src.columns.map((c) => [c.key, c.type]));
-  let rows = await src.load(db, cfg, { now });
+  let rows = await src.load(db, cfg, { now, user });
   const scanned = rows.length;
   if (q.filters.length) rows = rows.filter((r) => (q.match === "all" ? q.filters.every((f) => test(r[f.col], f, types.get(f.col), now)) : q.filters.some((f) => test(r[f.col], f, types.get(f.col), now))));
   if (q.search) { const s = fold(q.search); rows = rows.filter((r) => q.columns.some((k) => fold(Array.isArray(r[k]) ? r[k].join(" ") : r[k] instanceof Date ? dayOf(r[k]) : r[k]).includes(s))); }
@@ -130,10 +130,10 @@ async function run(db, cfg, b = {}, { now = Date.now(), lang = "es" } = {}) {
 }
 
 // Valores distintos de una columna (para sugerir en los filtros), con cuántas veces aparece cada uno.
-async function values(db, cfg, source, column, { now = Date.now() } = {}) {
+async function values(db, cfg, source, column, { now = Date.now(), user = null } = {}) {
   const src = sourceOf(source); const c = src.columns.find((x) => x.key === column); if (!c) throw err("Columna desconocida");
   const m = new Map();
-  for (const r of await src.load(db, cfg, { now })) { const vs = Array.isArray(r[column]) ? r[column] : [r[column]]; for (const v of vs) { if (isEmpty(v) || v instanceof Date) continue; const k = String(v); m.set(k, (m.get(k) || 0) + 1); } }
+  for (const r of await src.load(db, cfg, { now, user })) { const vs = Array.isArray(r[column]) ? r[column] : [r[column]]; for (const v of vs) { if (isEmpty(v) || v instanceof Date) continue; const k = String(v); m.set(k, (m.get(k) || 0) + 1); } }
   const known = c.values || [];
   for (const k of known) if (!m.has(k)) m.set(k, 0);
   return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 100).map(([value, count]) => ({ value, count }));

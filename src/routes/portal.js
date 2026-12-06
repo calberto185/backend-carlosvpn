@@ -114,6 +114,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
     }
     const s = await startSession(req, out.client, out.device_id);
     await log(req, out.created ? "portal_signup" : "portal_password_set", out.client.id, { via: "email" });
+    if (out.created && b.ref) await require("../promo").attach(db, out.client.id, b.ref).catch(() => null);
     if (out.created) await adminNotify.enqueueWebSignup(db, cfg, out.client);
     else await adminNotify.enqueuePortalNotice(db, cfg, out.client, "portal_password", { device: portal.deviceLabel(req.get("user-agent")) });
     res.set("Set-Cookie", [cookie(SESSION, s.token, s.max_age), cookie(DEVICE, out.device, Math.round(portal.DEVICE_TTL_MS / 1000))]);
@@ -314,12 +315,25 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const dup = (await payments.listPayments(db, { client_id: c.id, limit: 20 })).find((x) => ["pending", "verifying"].includes(x.state_effective) && x.plan_id === b.plan_id && x.method_id === b.method_id
       && (x.renew_mode || "new") === mode && (x.subscription_id || x.replaces_subscription_id || null) === (mode === "new" ? null : b.subscription_id || null) && Date.now() - new Date(x.createdAt).getTime() < 30 * 60e3);
     if (dup) return res.json({ order: await catalog.orderView(db, cfg, dup, langOfClient(req)), reused: true });
-    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: c.id, renew_mode: mode, subscription_id: mode === "new" ? undefined : b.subscription_id, lang: langOfClient(req) }, { source: "web", fetchImpl });
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: c.id, renew_mode: mode, subscription_id: mode === "new" ? undefined : b.subscription_id, lang: langOfClient(req), coupon: b.coupon }, { source: "web", fetchImpl });
     await log(req, "payment_create", p.id, { plan: p.plan_id, method: p.method_id });
     res.status(201).json({ order: await catalog.orderView(db, cfg, p, langOfClient(req)) });
   }));
+  // ---- Cupones y referidos ----
+  r.post("/api/portal/coupon/check", auth, wrap(async (req, res) => {
+    const b = req.body || {}, promo = require("../promo");
+    const code = String(b.code || "").trim().toUpperCase();
+    const cp = promo.CODE.test(code) ? await db.collection("coupons").findOne({ code }) : null;
+    const paid = (await db.collection("payments").find({ client_id: req.client.id, state: "paid" }).toArray()).length;
+    const w = promo.why(cp, { client: req.client, plan_id: b.plan_id, mode: b.renew_mode || "new", currency: cp && cp.currency, now: Date.now(), paid_before: paid });
+    if (w) return res.status(400).json({ error: "invalid", message: w });
+    res.json({ code: cp.code, kind: cp.kind, value: cp.value, currency: cp.currency || null });
+  }));
+  r.get("/api/portal/referral", auth, wrap(async (req, res) => { res.json(await require("../promo").referralInfo(db, cfg, req.client.id, { lang: langOfClient(req) })); }));
+  r.post("/api/portal/referral/attach", auth, wrap(async (req, res) => { res.json(await require("../promo").attach(db, req.client.id, (req.body || {}).code)); }));
   r.get("/api/portal/orders/:id", auth, wrap(async (req, res) => {
-    const p = await myOrder(req, res); if (!p) return;
+    let p = await myOrder(req, res); if (!p) return;
+    if ((await payments.syncGateway(db, cfg, p, { fetchImpl }))?.paid) p = await payments.getPayment(db, p.id);
     res.json({ order: await catalog.orderView(db, cfg, p, langOfClient(req)) });
   }));
   // Comprobante: el archivo va en el cuerpo tal cual (imagen JPG/PNG/WEBP o PDF, máx. 5 MB); la referencia, en ?reference=.
