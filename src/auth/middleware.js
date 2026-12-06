@@ -13,6 +13,8 @@ function readCookie(req, name) {
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 // Identifica al usuario por "Authorization: Bearer" (bots, scripts) o por cookie (web). No bloquea: solo rellena req.user.
+const apiTokens = require("../apidocs/tokens");
+
 function attachUser(db, cfg) {
   return async (req, _res, next) => {
     try {
@@ -22,6 +24,13 @@ function attachUser(db, cfg) {
       let viaCookie = false;
       if (!token) { token = readCookie(req, COOKIE); viaCookie = !!token; }
       if (!token) return next();
+      // Token de API (cvpn_…): permisos del rol que tiene asignado; nunca por cookie.
+      if (!viaCookie && apiTokens.isToken(token)) {
+        const r = await apiTokens.authenticate(db, token, req.ip);
+        if (r.error) return _res.status(r.status).json({ error: r.error });
+        req.user = r.user; req.viaCookie = false;
+        return next();
+      }
       const user = await userFromToken(db, token);
       if (user) {
         req.user = user; req.sessionToken = token; req.viaCookie = viaCookie;
@@ -37,7 +46,7 @@ function attachUser(db, cfg) {
 // Con cookie, las acciones que modifican exigen la cabecera X-Requested-With (protección CSRF).
 function makeGuard(db) {
   return function requirePerm(routeKey, action) {
-    return async (req, res, next) => {
+    const guard = async (req, res, next) => {
       try {
         if (!req.user) return res.status(401).json({ error: "unauthorized", message: t(req.locale, "auth.unauthorized") });
         if (req.viaCookie && UNSAFE.has(req.method) && req.get("x-requested-with") !== "carlosvpn") {
@@ -49,6 +58,8 @@ function makeGuard(db) {
         next();
       } catch (e) { next(e); }
     };
+    guard.apidoc = { kind: "admin", key: routeKey || null, action: action || null }; // para la documentación de la API
+    return guard;
   };
 }
 

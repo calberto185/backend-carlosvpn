@@ -68,6 +68,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
       next();
     } catch (e) { next(e); }
   };
+  auth.apidoc = { kind: "client" }; // documentación de la API: exige sesión de cliente
   const mine = async (req, res) => {
     const s = await ops.getSubscriptionById(db, req.params.id);
     if (!s || s.client_id !== req.client.id || s.status === "revoked") { res.status(404).json({ error: "not_found" }); return null; }

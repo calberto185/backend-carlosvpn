@@ -21,11 +21,18 @@ const { channelsAdminRouter } = require("./routes/channelsAdmin");
 const { monitorRouter } = require("./routes/monitor");
 const { legalRouter } = require("./routes/legal");
 const { campaignsRouter, unsubRouter } = require("./routes/campaigns");
+const { apidocsRouter } = require("./routes/apidocs");
+const { reportsRouter } = require("./routes/reports");
+const { financeRouter } = require("./routes/finance");
+const { createRecorder } = require("./apidocs/recorder");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1); // detrás de nginx/caddy
+  const recorder = createRecorder({ db }); // uso de cada ruta y forma de lo que se envía y recibe (panel → API)
+  app.locals.recorder = recorder;
+  if (db) app.use(recorder.middleware);
   app.get("/health", (_req, res) => res.json({ ok: true, name: cfg.brandName }));
   const allow = createRateLimiter({ perMinute: cfg.rateLimitPerMin });
   app.use(i18nRouter());
@@ -53,6 +60,9 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(monitorRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(legalRouter({ db, cfg }));
     app.use(campaignsRouter({ db, cfg }));
+    app.use(apidocsRouter({ db, cfg, recorder }));
+    app.use(reportsRouter({ db, cfg }));
+    app.use(financeRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
