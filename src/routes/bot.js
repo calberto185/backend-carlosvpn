@@ -23,6 +23,7 @@ const { setupLinkFor } = require("./portal");
 const { phase } = require("../lib/lifecycle");
 const QRCode = require("qrcode");
 const waSettings = require("../admin/whatsappSettings");
+const tgSettings = require("../admin/telegramSettings");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -454,6 +455,10 @@ function botRouter({ db, cfg, fetchImpl }) {
     await audit(db, { user: { id: by, role: chan(req) }, ip: req.ip }, "payment_reject", p.id, { via: chan(req), reason: p.reject_reason });
     res.json({ payment: await card(p) });
   }));
+
+  // --- Bot de Telegram: configuración desde el panel (token, admins, soporte) y su estado ---
+  r.get("/api/bot/tg/config", wrap(async (_req, res) => { res.json(await tgSettings.botView(db, cfg)); }));
+  r.post("/api/bot/tg/state", wrap(async (req, res) => { const st = await tgSettings.setState(db, cfg, req.body || {}); res.json({ ok: true, status: st.status }); }));
 
   // --- Bot de WhatsApp (proceso aparte): configuración, estado/QR, mensajes entrantes de la API oficial y comprobantes ---
   r.get("/api/bot/wa/config", wrap(async (_req, res) => { res.json(await waSettings.botView(db, cfg)); }));

@@ -35,14 +35,14 @@ async function dispatchEmail(db, cfg, { transport } = {}) {
 
 // Correo en tiempo real: en cuanto algo entra en la cola de correo se envía (sin esperar al ciclo periódico).
 // Agrupa los avisos de un mismo instante y nunca corre dos envíos a la vez.
+// Siempre escucha: el SMTP se puede configurar desde el panel en cualquier momento (sin SMTP no hace nada).
 function startEmailPump(db, cfg, bus, { delayMs = 1500 } = {}) {
-  if (!smtpReady(cfg)) return () => {};
   let timer = null, busy = false, again = false;
   const run = async () => {
     timer = null;
     if (busy) { again = true; return; }
     busy = true;
-    try { await dispatchEmail(db, cfg); } catch (e) { console.error("[correo]", e.message); }
+    try { if (smtpReady(cfg)) await dispatchEmail(db, cfg); } catch (e) { console.error("[correo]", e.message); }
     finally { busy = false; if (again) { again = false; schedule(); } }
   };
   const schedule = () => { if (!timer) { timer = setTimeout(run, delayMs); timer.unref && timer.unref(); } };
@@ -51,4 +51,12 @@ function startEmailPump(db, cfg, bus, { delayMs = 1500 } = {}) {
   return () => { bus.off("event", onEvent); if (timer) clearTimeout(timer); };
 }
 
-module.exports = { dispatchEmail, smtpReady, startEmailPump };
+// Prueba desde el panel: comprueba la conexión y el acceso, y envía un correo. Devuelve el error tal cual (sin la contraseña).
+async function testEmail(cfg, to, { transport } = {}) {
+  if (!smtpReady(cfg)) throw Object.assign(new Error("Falta el servidor SMTP o el remitente"), { code: "VALIDATION" });
+  const tr = transport || makeTransport(cfg);
+  if (tr.verify) await tr.verify();
+  await tr.sendMail({ from: cfg.smtp.from, to, subject: `✅ Prueba de correo — ${cfg.brandName || "Carlos VPN"}`, text: `Si recibiste este mensaje, el correo saliente de ${cfg.brandName || "Carlos VPN"} funciona.\n\nServidor: ${cfg.smtp.host}:${cfg.smtp.port}` });
+}
+
+module.exports = { dispatchEmail, smtpReady, startEmailPump, testEmail, makeTransport };

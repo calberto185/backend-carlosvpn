@@ -50,7 +50,7 @@ async function main() {
   }
   async function start(conf) {
     const transport = createTransport({ defaultLang: baseCfg.defaultLang, log });
-    const bot = createBot({ tg: transport.tg, api, cfg: { ...baseCfg, adminIds: conf.admins || [] }, hooks: {
+    const bot = createBot({ tg: transport.tg, api, cfg: { ...baseCfg, adminIds: conf.admins || [], supportUrl: conf.support_url || baseCfg.supportUrl }, hooks: {
       // Foto o PDF que el cliente manda como comprobante: se baja de WhatsApp y se guarda en la orden.
       proof: async (m, orderId) => { const buf = await m.wa_media.fetch(); await api.uploadProof(orderId, m.chat.id, buf, m.wa_media.mime); },
     } });
