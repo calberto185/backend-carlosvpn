@@ -30,6 +30,7 @@ const { supportRouter } = require("./routes/support");
 const { usageRouter } = require("./routes/usage");
 const { gatewaysRouter } = require("./routes/gateways");
 const { brandRouter } = require("./routes/brand");
+const { appsRouter } = require("./routes/apps");
 const { createRecorder } = require("./apidocs/recorder");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
@@ -47,7 +48,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(webhooksRouter({ db, cfg, fetchImpl: fetchImpl || fetch })); // antes del parser JSON: firman el cuerpo exacto
     // JSON pequeño en toda la API; los ajustes de la tienda (textos en 7 idiomas) admiten más.
     const jsonSmall = express.json({ limit: "20kb" }), jsonShop = express.json({ limit: "300kb" });
-    app.use("/api", (req, res, next) => (["/shop-admin", "/brand-admin", "/legal-admin", "/campaigns"].includes(req.path) || req.path.startsWith("/campaigns/") ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
+    app.use("/api", (req, res, next) => (["/shop-admin", "/brand-admin", "/legal-admin", "/campaigns"].includes(req.path) || req.path.startsWith("/campaigns/") || req.path.startsWith("/apps-admin") ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
@@ -75,6 +76,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(usageRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(gatewaysRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(brandRouter({ db, cfg }));
+    app.use(appsRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
