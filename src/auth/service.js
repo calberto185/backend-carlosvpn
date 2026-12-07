@@ -12,8 +12,8 @@ const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 function publicUser(u) {
   if (!u) return null;
-  const { password_hash, _id, ...rest } = u;
-  return rest;
+  const { password_hash, _id, mfa, ...rest } = u;
+  return { ...rest, mfa_enabled: !!(mfa && mfa.enabled) }; // el secreto del 2FA nunca sale
 }
 
 async function createUser(db, { email, password, role = "client", language, name = "" }) {

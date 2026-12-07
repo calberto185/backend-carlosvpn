@@ -139,6 +139,16 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.status(201).json({ user, temporary_password: password });
   }));
 
+  // Quitar la verificación en dos pasos de otro usuario (perdió el teléfono y los códigos). Solo admin.
+  r.post("/api/users/:id/mfa-reset", requirePerm("users", "update"), adminOnly, wrap(async (req, res) => {
+    const u = await db.collection("users").findOne({ id: req.params.id });
+    if (!u) return res.status(404).json({ error: "No existe ese usuario" });
+    await require("../auth/mfa").disable(db, "user", u);
+    await db.collection("sessions").deleteMany({ user_id: u.id });
+    await audit(db, req, "user_mfa_reset", u.id);
+    res.json({ ok: true });
+  }));
+
   // --- Clientes (CRM). Nunca tienen acceso al panel. ---
   const cid = (req) => req.user && req.user.id;
   r.get("/api/clients", requirePerm("clients", "view"), wrap(async (req, res) => {

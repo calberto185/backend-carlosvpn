@@ -70,7 +70,7 @@ async function verify(db, cfg, id, code, { ua = "", now = Date.now() } = {}) {
     await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: new Date(now), updatedAt: new Date(now) } });
     created = true;
   }
-  const portalDoc = { password_hash: d.password_hash, set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false };
+  const portalDoc = { password_hash: d.password_hash, set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false, ...(c.portal && c.portal.mfa ? { mfa: c.portal.mfa } : {}) }; // la verificación en dos pasos se conserva
   await db.collection("clients").updateOne({ id: c.id }, { $set: { portal: portalDoc, portal_keys: portal.loginKeys(c) } });
   await db.collection("portal_sessions").deleteMany({ client_id: c.id });
   await db.collection("portal_tokens").deleteMany({ client_id: c.id });

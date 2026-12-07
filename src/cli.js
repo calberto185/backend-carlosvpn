@@ -26,6 +26,7 @@ const AYUDA = `Carlos VPN — administración
               (la contraseña se genera y se muestra UNA vez; no se pasa por la línea de comandos)
   user:passwd --email a@b.com     genera una contraseña nueva y cierra las sesiones de ese usuario
   user:list
+  user:mfa-reset --email a@b.com  quita la verificación en dos pasos (perdió el teléfono y los códigos de recuperación)
   plan:seed   [--panel rw1]       crea 3 planes de ejemplo (mensual, trimestral, anual), inactivos y con precio 0
   plan:list
   role:list
@@ -92,6 +93,12 @@ async function main() {
       const pw = generatePassword();
       await auth.setPassword(db, a.email, pw);
       console.log(`Contraseña nueva para ${auth.normEmail(a.email)} (sesiones cerradas):\n${pw}`);
+    } else if (cmd === "user:mfa-reset") {
+      const u = await db.collection("users").findOne({ email: auth.normEmail(a.email) });
+      if (!u) throw new Error("No existe ese usuario");
+      await require("./auth/mfa").disable(db, "user", u);
+      await db.collection("sessions").deleteMany({ user_id: u.id });
+      console.log(`Verificación en dos pasos quitada a ${u.email} (sesiones cerradas). Puede volver a activarla desde Mi cuenta.`);
     } else if (cmd === "user:list") {
       const l = await auth.listUsers(db);
       if (!l.length) console.log("(sin usuarios)");
