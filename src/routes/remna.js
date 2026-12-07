@@ -66,13 +66,52 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     res.json(out);
   }));
 
-  // Alta de cliente a partir de un plan: crea el usuario en cada panel del plan y la suscripción.
+  // Alta manual a partir de un plan: crea el usuario en cada panel del plan y la suscripción. Siempre con motivo:
+  //  sale = venta (enlazada a un pago confirmado que no tenga suscripción) · trial = prueba · courtesy = cortesía ·
+  //  compensation = compensación · replacement = reposición. Las ventas nuevas se registran en Pagos (crean la suscripción,
+  //  el ingreso y el comprobante). Quien no es admin: pruebas hasta TRIAL_MAX días, y las cortesías/compensaciones avisan al admin.
+  const REASONS = ["sale", "trial", "courtesy", "compensation", "replacement"];
+  const TRIAL_MAX = () => Number(cfg.trialMaxDays) || 7;
+  const bad = (res, message) => res.status(400).json({ error: "validation", message });
+  r.get("/api/linkable-payments", requirePerm("subscriptions", "create"), wrap(async (req, res) => {
+    const cid = String(req.query.client_id || "");
+    const list = (await db.collection("payments").find({ state: "paid" }).toArray()).filter((p) => (!cid || p.client_id === cid) && !p.subscription_id && p.fulfillment !== "done")
+      .map((p) => ({ id: p.id, client_id: p.client_id, amount: p.amount, currency: p.currency, plan_id: p.plan_id, paid_at: p.paid_at }));
+    res.json({ payments: list });
+  }));
   r.post("/api/subscriptions/provision", requirePerm("subscriptions", "create"), guarded(async (req, res) => {
     const b = req.body || {};
-    if (b.client_id && !(await clients.getClient(db, b.client_id))) return res.status(400).json({ error: "validation", message: "No existe ese cliente" });
-    const out = await remna.provisionFromPlan(db, cfg, { plan_id: b.plan_id, label: b.label, language: b.language, email: b.email, telegram_id: b.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
-    if (b.client_id) await clients.linkSubscription(db, b.client_id, out.doc.id);
-    await audit(db, req, "subscription_provision", out.doc.id, { plan_id: b.plan_id, client_id: b.client_id || null });
+    const isAdmin = req.user && req.user.role === "admin";
+    if (!REASONS.includes(b.reason)) return bad(res, "Elige el motivo de la suscripción");
+    const note = String(b.note || "").trim().slice(0, 500);
+    let clientId = b.client_id || null, payment = null;
+    if (b.reason === "sale") {
+      payment = b.payment_id ? await db.collection("payments").findOne({ id: String(b.payment_id) }) : null;
+      if (!payment) return bad(res, "Para una venta elige el pago confirmado (o regístralo en Pagos → Registrar pago, que crea la suscripción sola)");
+      if (payment.state !== "paid") return bad(res, "Ese pago no está confirmado");
+      if (payment.subscription_id || payment.fulfillment === "done") return bad(res, "Ese pago ya tiene su suscripción");
+      if (clientId && payment.client_id && payment.client_id !== clientId) return bad(res, "Ese pago es de otro cliente");
+      clientId = clientId || payment.client_id || null;
+    }
+    if (["courtesy", "compensation", "replacement"].includes(b.reason) && note.length < 3) return bad(res, "Escribe en la nota por qué se da esta suscripción");
+    const client = clientId ? await clients.getClient(db, clientId) : null;
+    if (clientId && !client) return bad(res, "No existe ese cliente");
+    const plan = await db.collection("plans").findOne({ id: b.plan_id });
+    const days = b.days == null || b.days === "" ? plan && plan.duration_days : Number(b.days);
+    if (!isAdmin && b.reason === "trial" && days > TRIAL_MAX()) return res.status(403).json({ error: "forbidden", message: `Una prueba puede durar hasta ${TRIAL_MAX()} días (más, solo un administrador)` });
+    const overrides = { days: b.days ?? null, hwid_limit: b.hwid_limit ?? null, traffic_gb: b.traffic_gb ?? null };
+    const meta = { reason: b.reason, note, payment_id: payment ? payment.id : null, by: req.user.email || req.user.id, at: new Date(), overrides };
+    const out = await remna.provisionFromPlan(db, cfg, { plan_id: b.plan_id, label: b.label, language: b.language, email: b.email || (client && client.email) || undefined,
+      telegram_id: b.telegram_id || (client && client.telegram_id) || undefined, days: b.days, hwid_limit: b.hwid_limit, traffic_gb: b.traffic_gb, meta }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
+    if (clientId) await clients.linkSubscription(db, clientId, out.doc.id);
+    if (payment) await db.collection("payments").updateOne({ id: payment.id }, { $set: { subscription_id: out.doc.id, fulfillment: "done", fulfilled_at: new Date(), fulfillment_error: "", fulfilled_by: "manual" } });
+    await audit(db, req, "subscription_provision", out.doc.id, { plan_id: b.plan_id, client_id: clientId, reason: b.reason, payment_id: meta.payment_id, overrides });
+    // Regalos dados por el equipo: el admin se entera.
+    if (!isAdmin && ["courtesy", "compensation", "replacement", "trial"].includes(b.reason)) {
+      const R = { trial: "🧪 Prueba", courtesy: "🎁 Cortesía", compensation: "🩹 Compensación", replacement: "♻️ Reposición" }[b.reason];
+      try { await require("../notify/admin").enqueueAlert(db, cfg, { key: `subgift|${out.doc.id}`, subject: `${R}: ${client ? client.name : "sin cliente"}`,
+        text: `${R} creada por ${meta.by}\nCliente: ${client ? client.name : "—"}\nPlan: ${b.plan_id} · ${days} días\n${note ? `Nota: ${note}\n` : ""}${cfg.panelUrl || ""}/subscriptions` }); } catch (e) { console.error("[aviso] suscripción:", e.message); }
+    }
     res.status(201).json({ subscription: ops.presentSubscription(out.doc, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) });
   }));
 

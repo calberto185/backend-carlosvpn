@@ -10,6 +10,11 @@ const SOURCES = ["telegram", "whatsapp", "web", "referido", "directo", "otro"];
 const E164 = /^\+[1-9]\d{6,14}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const TAG = /^[a-z0-9_-]{1,24}$/;
+const CHANNELS = ["telegram", "whatsapp", "email"];
+const DEVICES = ["ios", "android", "windows", "macos", "linux", "androidtv", "appletv", "other"];
+// Documento para boleta/factura (opcional, solo si el cliente la pide): DNI 8 dígitos, RUC 11, CE/pasaporte alfanumérico.
+const DOCS = { DNI: /^\d{8}$/, RUC: /^(10|15|17|20)\d{9}$/, CE: /^[A-Z0-9]{6,12}$/, PAS: /^[A-Z0-9]{6,15}$/ };
+const validTz = (tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
 
 function clean(p, { partial = false } = {}) {
   const out = {}; const has = (k) => p[k] !== undefined;
@@ -60,11 +65,38 @@ function clean(p, { partial = false } = {}) {
   if (has("pipeline_stage")) { if (!STAGES.includes(p.pipeline_stage)) throw err(`pipeline_stage debe ser: ${STAGES.join(", ")}`); out.pipeline_stage = p.pipeline_stage; }
   if (has("source")) { if (p.source && !SOURCES.includes(p.source)) throw err(`source debe ser: ${SOURCES.join(", ")}`); out.source = p.source || ""; }
   if (has("state")) { if (!STATES.includes(p.state)) throw err(`state debe ser: ${STATES.join(", ")}`); out.state = p.state; }
+  // Por dónde prefiere que le escribamos (avisos, soporte, promociones).
+  if (has("preferred_channel")) { if (p.preferred_channel && !CHANNELS.includes(p.preferred_channel)) throw err(`preferred_channel: ${CHANNELS.join(" | ")}`); out.preferred_channel = p.preferred_channel || ""; }
+  // Zona horaria (Rusia tiene 11): los avisos y campañas llegan a buena hora.
+  if (has("timezone")) { const tz = String(p.timezone || "").trim(); if (tz && (tz.length > 60 || !validTz(tz))) throw err("Zona horaria inválida (ej. Europe/Moscow, America/Lima)"); out.timezone = tz; }
+  if (has("main_device")) { if (p.main_device && !DEVICES.includes(p.main_device)) throw err(`main_device: ${DEVICES.join(" | ")}`); out.main_device = p.main_device || ""; }
+  if (has("billing")) {
+    const b = p.billing || {}, type = String(b.doc_type || "").toUpperCase(), num = String(b.doc_number || "").trim().toUpperCase().replace(/[\s.-]/g, "");
+    if (type && !DOCS[type]) throw err(`Tipo de documento: ${Object.keys(DOCS).join(" | ")}`);
+    if (type && !DOCS[type].test(num)) throw err(`Número de ${type} inválido`);
+    if (!type && num) throw err("Elige el tipo de documento");
+    const legal_name = String(b.legal_name || "").trim(), address = String(b.address || "").trim();
+    if (legal_name.length > 150 || address.length > 200) throw err("Razón social (150) o dirección (200): demasiado largo");
+    out.billing = type ? { doc_type: type, doc_number: num, legal_name, address } : null;
+  }
+  // Consentimientos: se guarda la fecha y por dónde (aquí, el panel). Promociones = lo contrario de marketing_opt_out.
+  if (has("terms_accepted")) out._terms = p.terms_accepted === true;
+  if (has("marketing")) out._marketing = p.marketing === true;
   return out;
+}
+// Convierte los consentimientos en campos con fecha (sin pisar la fecha si ya estaba aceptado).
+function consents(v, cur = {}, via = "admin") {
+  const set = { ...v }; delete set._terms; delete set._marketing;
+  if (v._terms !== undefined) {
+    if (v._terms && !cur.terms_accepted_at) Object.assign(set, { terms_accepted_at: new Date(), terms_via: via });
+    if (!v._terms) Object.assign(set, { terms_accepted_at: null, terms_via: "" });
+  }
+  if (v._marketing !== undefined && !!cur.marketing_opt_out === v._marketing) Object.assign(set, { marketing_opt_out: !v._marketing, marketing_opt_out_at: new Date(), marketing_opt_out_via: via });
+  return set;
 }
 
 async function createClient(db, input, actor) {
-  const v = clean(input);
+  const v = consents(clean(input), {}, input.consent_via || "admin");
   await assertUnique(db, v);
   const now = new Date();
   const doc = { id: crypto.randomUUID(), email: "", whatsapp: "", telegram_id: null, telegram_username: "", country: "", lang: "", tags: [], pipeline_stage: "lead", source: "", state: "pendiente", ...v, notes: [], createdBy: actor || null, createdAt: now, updatedAt: now };
@@ -84,7 +116,7 @@ async function assertUnique(db, v, selfId) {
 async function updateClient(db, id, patch) {
   const cur = await db.collection("clients").findOne({ id });
   if (!cur) throw err("No existe ese cliente");
-  const v = clean(patch, { partial: true });
+  const v = consents(clean(patch, { partial: true }), cur);
   await assertUnique(db, v, id);
   await db.collection("clients").updateOne({ id }, { $set: { ...v, updatedAt: new Date() } });
   const c = await db.collection("clients").findOne({ id });
@@ -129,4 +161,4 @@ async function linkSubscription(db, clientId, subId) {
 // Lo que ve el panel: nunca el hash de la contraseña web ni las claves de acceso; solo el estado.
 const present = ({ _id, portal, portal_keys, ...c }) => ({ ...c, portal_status: { enabled: !!(portal && portal.password_hash), must_change: !!(portal && portal.must_change), set_at: (portal && portal.set_at) || null, mfa: !!(portal && portal.mfa && portal.mfa.enabled) } });
 
-module.exports = { STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present };
+module.exports = { STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present, CHANNELS, DEVICES };

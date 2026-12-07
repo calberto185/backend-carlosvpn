@@ -103,7 +103,7 @@ test("clientes: permisos (soporte solo consulta), sin sesión y alta con client_
   for (const [m, p, b] of [["POST", "/api/clients", { name: "X" }], ["PATCH", `/api/clients/${c.id}`, { name: "Y" }], ["POST", `/api/clients/${c.id}/notes`, { text: "n" }]]) assert.equal((await s.call(p, { method: m, body: b, token: sup })).status, 403, `soporte ${m} ${p}`);
   assert.equal((await s.call("/api/clients")).status, 401);
   await plans.createPlan(s.db, BASE_PLAN);
-  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "mensual", client_id: "no-existe" } });
+  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "mensual", client_id: "no-existe", reason: "trial" } });
   assert.equal(r.status, 400); assert.match((await r.json()).message, /cliente/);
 });
 

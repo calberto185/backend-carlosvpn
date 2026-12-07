@@ -541,6 +541,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
     await db.collection("payments").updateOne({ id: p.id }, { $set: { evidence_file: file, updatedAt: new Date() } });
     if (p.state === "verifying") { // ya estaba en revisión: se vuelve a avisar con el archivo nuevo
+      await require("../payments/review").afterReport(db, cfg, p.id, { fetchImpl });
       const x = await payments.getPayment(db, p.id);
       await adminNotify.enqueuePaymentReported(db, cfg, x, { again: true }).catch((e) => console.error("[notify]", e.message));
       emit("payment", { payment_id: x.id, client_id: x.client_id, action: "reported" });

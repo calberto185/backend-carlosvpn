@@ -8,21 +8,21 @@ const FONT = path.join(__dirname, "..", "assets", "fonts", "DejaVuSans.ttf");
 const BOLD = path.join(__dirname, "..", "assets", "fonts", "DejaVuSans-Bold.ttf");
 
 const L = {
-  es: { payment: "Comprobante de pago", entry: "Comprobante de movimiento", number: "N.º", issued: "Emitido", status: "Estado", paid: "PAGADO", client: "Cliente", contact: "Contacto",
+  es: { proof: "Constancia de recepción", review: "EN REVISIÓN", reportedAt: "Recibido", evidence: "Evidencia de pago enviada por el cliente", fileHash: "Huella del archivo (SHA-256)", attached: "El archivo original va adjunto dentro de este PDF (panel «Adjuntos» de tu lector).", noPreview: "Vista previa no disponible para este formato; el archivo está adjunto.", missing: "Archivo no disponible; su huella queda registrada y firmada.", proofNote: "Esta constancia acredita que recibimos tu comprobante; el pago está en revisión. Al confirmarlo se emite el comprobante de pago.", payment: "Comprobante de pago", entry: "Comprobante de movimiento", number: "N.º", issued: "Emitido", status: "Estado", paid: "PAGADO", client: "Cliente", contact: "Contacto",
     paidAt: "Fecha de pago", concept: "Concepto", amount: "Importe", days: "días", discount: "Descuento", total: "Total", method: "Método de pago", reference: "Referencia", order: "Pedido",
     type: "Tipo", income: "Ingreso", expense: "Gasto", refund: "Reembolso", transfer: "Traspaso", date: "Fecha", category: "Categoría", account: "Cuenta", toAccount: "Cuenta destino",
     counterparty: "Tercero", description: "Descripción", by: "Registrado por", verify: "Verifica la autenticidad de este comprobante", code: "Código de verificación",
     signed: "Firmado digitalmente por el sistema", key: "Clave", signature: "Firma (Ed25519)", hash: "Huella de los datos (SHA-256)",
     note: "Documento emitido electrónicamente por el sistema y firmado digitalmente; no requiere firma manuscrita. No reemplaza una boleta ni una factura electrónica.",
     renew: { new: "Suscripción nueva", keep: "Renovación (se suman los días)", replace: "Renovación (suscripción nueva)" } },
-  en: { payment: "Payment receipt", entry: "Transaction voucher", number: "No.", issued: "Issued", status: "Status", paid: "PAID", client: "Client", contact: "Contact",
+  en: { proof: "Proof-of-payment receipt", review: "UNDER REVIEW", reportedAt: "Received", evidence: "Payment evidence sent by the client", fileHash: "File fingerprint (SHA-256)", attached: "The original file is attached inside this PDF (see your reader's «Attachments» panel).", noPreview: "Preview not available for this format; the file is attached.", missing: "File not available; its fingerprint is recorded and signed.", proofNote: "This acknowledges that we received your proof of payment; the payment is under review. A payment receipt is issued once it is confirmed.", payment: "Payment receipt", entry: "Transaction voucher", number: "No.", issued: "Issued", status: "Status", paid: "PAID", client: "Client", contact: "Contact",
     paidAt: "Payment date", concept: "Description", amount: "Amount", days: "days", discount: "Discount", total: "Total", method: "Payment method", reference: "Reference", order: "Order",
     type: "Type", income: "Income", expense: "Expense", refund: "Refund", transfer: "Transfer", date: "Date", category: "Category", account: "Account", toAccount: "Destination account",
     counterparty: "Counterparty", description: "Description", by: "Recorded by", verify: "Verify the authenticity of this receipt", code: "Verification code",
     signed: "Digitally signed by the system", key: "Key", signature: "Signature (Ed25519)", hash: "Data fingerprint (SHA-256)",
     note: "Document issued electronically by the system and digitally signed; no handwritten signature required. It does not replace a tax invoice.",
     renew: { new: "New subscription", keep: "Renewal (days added)", replace: "Renewal (new subscription)" } },
-  ru: { payment: "Квитанция об оплате", entry: "Документ об операции", number: "№", issued: "Выдана", status: "Статус", paid: "ОПЛАЧЕНО", client: "Клиент", contact: "Контакт",
+  ru: { proof: "Подтверждение получения чека", review: "НА ПРОВЕРКЕ", reportedAt: "Получено", evidence: "Подтверждение оплаты от клиента", fileHash: "Отпечаток файла (SHA-256)", attached: "Исходный файл вложен в этот PDF (панель «Вложения» в программе просмотра).", noPreview: "Предпросмотр для этого формата недоступен; файл вложен.", missing: "Файл недоступен; его отпечаток записан и подписан.", proofNote: "Подтверждаем получение вашего чека; оплата на проверке. После подтверждения будет выдана квитанция об оплате.", payment: "Квитанция об оплате", entry: "Документ об операции", number: "№", issued: "Выдана", status: "Статус", paid: "ОПЛАЧЕНО", client: "Клиент", contact: "Контакт",
     paidAt: "Дата оплаты", concept: "Назначение", amount: "Сумма", days: "дн.", discount: "Скидка", total: "Итого", method: "Способ оплаты", reference: "Референс", order: "Заказ",
     type: "Тип", income: "Доход", expense: "Расход", refund: "Возврат", transfer: "Перевод", date: "Дата", category: "Категория", account: "Счёт", toAccount: "Счёт получателя",
     counterparty: "Контрагент", description: "Описание", by: "Записал", verify: "Проверьте подлинность этой квитанции", code: "Код проверки",
@@ -30,7 +30,10 @@ const L = {
     note: "Документ сформирован системой в электронном виде и подписан цифровой подписью; собственноручная подпись не требуется. Не заменяет фискальный чек или счёт-фактуру.",
     renew: { new: "Новая подписка", keep: "Продление (дни добавлены)", replace: "Продление (новая подписка)" } },
 };
+// Categorías de Finanzas con su nombre (el dato firmado guarda la clave; aquí solo se muestra legible).
+const CATS = {"es": {"sales": "Ventas VPN", "servers": "Servidores / VPS", "domains": "Dominios y DNS", "software": "Software y servicios", "marketing": "Publicidad / marketing", "payment_fees": "Comisiones de pago", "email_sms": "Correo / SMS / WhatsApp", "staff": "Personal / ayudantes", "taxes": "Impuestos", "bank": "Gastos bancarios", "other": "Otros", "other_sales": "Otras ventas", "adjustment": "Ajuste", "investment": "Aporte / inversión", "refund": "Reembolso a cliente", "transfer": "Traspaso entre cuentas"}, "en": {"sales": "VPN sales", "servers": "Servers / VPS", "domains": "Domains and DNS", "software": "Software and services", "marketing": "Advertising / marketing", "payment_fees": "Payment fees", "email_sms": "Email / SMS / WhatsApp", "staff": "Staff / helpers", "taxes": "Taxes", "bank": "Bank charges", "other": "Other", "other_sales": "Other sales", "adjustment": "Adjustment", "investment": "Capital contribution", "refund": "Customer refund", "transfer": "Transfer between accounts"}, "ru": {"sales": "Продажи VPN", "servers": "Серверы / VPS", "domains": "Домены и DNS", "software": "ПО и сервисы", "marketing": "Реклама / маркетинг", "payment_fees": "Комиссии платежей", "email_sms": "Почта / SMS / WhatsApp", "staff": "Персонал / помощники", "taxes": "Налоги", "bank": "Банковские расходы", "other": "Прочее", "other_sales": "Прочие продажи", "adjustment": "Корректировка", "investment": "Взнос / инвестиции", "refund": "Возврат клиенту", "transfer": "Перевод между счетами"}};
 const T = (lang) => L[lang] || L.en;
+const catName = (k, lang) => (CATS[lang] || CATS.en)[k] || k;
 const money = (n, cur) => `${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur || ""}`.trim();
 const when = (d, lang) => { try { return new Date(d).toLocaleString(lang === "ru" ? "ru-RU" : lang === "en" ? "en-GB" : "es-PE", { timeZone: "America/Lima", dateStyle: "medium", timeStyle: "short" }) + " (GMT-5)"; } catch { return String(d); } };
 
@@ -82,11 +85,22 @@ async function render(r, lang) {
     y += 6;
     row(t.method, d.method);
     if (d.reference) row(t.reference, d.reference);
+  } else if (r.kind === "proof") {
+    doc.roundedRect(X + W - 130, y - 4, 130, 24, 6).fill("#d97706");
+    doc.fill("#ffffff").font("b").fontSize(11).text(t.review, X + W - 130, y + 2, { width: 130, align: "center" }); doc.fill("#111827");
+    row(t.client, d.client.name, { bold: true });
+    if (d.client.contact) row(t.contact, d.client.contact);
+    row(t.reportedAt, when(d.reported_at, lang));
+    row(t.order, d.order);
+    row(t.concept, d.concept);
+    row(t.amount, money(d.amount, d.currency), { bold: true, size: 13 });
+    row(t.method, d.method);
+    row(t.reference, d.reference || "—");
   } else {
     row(t.type, t[d.type] || d.type, { bold: true });
     row(t.date, d.date);
     row(t.amount, money(d.amount, d.currency), { bold: true, size: 13 });
-    row(t.category, d.category);
+    row(t.category, catName(d.category, lang));
     if (d.account) row(t.account, d.account);
     if (d.to_account) row(t.toAccount, d.to_account);
     if (d.counterparty) row(t.counterparty, d.counterparty);
@@ -95,8 +109,29 @@ async function render(r, lang) {
     if (d.by) row(t.by, d.by);
   }
 
+  // Evidencia del cliente: huella firmada, miniatura (JPG/PNG) y el archivo original adjunto al PDF.
+  if (d.evidence) {
+    y += 14;
+    // La miniatura se ajusta al espacio libre (dejando sitio a la verificación y la firma); si no cabe ni pequeña, va en otra página.
+    const room = () => doc.page.height - 80 - 240 - y - 70;
+    if (room() < 120) { doc.addPage(); y = 60; }
+    doc.font("b").fontSize(11).fill("#111827").text(t.evidence, X, y, { width: W }); y = doc.y + 6;
+    row(t.fileHash, d.evidence.sha256);
+    const ev = r.evidence;
+    if (ev && ["image/jpeg", "image/png"].includes(ev.mime)) {
+      const ih = Math.max(120, Math.min(260, room()));
+      try { doc.image(ev.data, X, y, { fit: [W, ih], align: "center" }); y += ih + 8; } catch { doc.font("r").fontSize(9).fill("#6b7280").text(t.noPreview, X, y, { width: W }); y = doc.y + 6; }
+    } else if (ev) { doc.font("r").fontSize(9).fill("#6b7280").text(t.noPreview, X, y, { width: W }); y = doc.y + 6; }
+    if (ev) {
+      try { doc.file(ev.data, { name: `evidencia-${d.order}.${ev.ext || "bin"}`, type: ev.mime, description: t.evidence, creationDate: new Date(ev.createdAt || r.issued_at) }); } catch { /* adjunto: mejor esfuerzo */ }
+      doc.font("r").fontSize(8.5).fill("#4b5563").text(`📎 ${t.attached}`.replace("📎 ", ""), X, y, { width: W }); y = doc.y + 4;
+    } else { doc.font("r").fontSize(8.5).fill("#6b7280").text(t.missing, X, y, { width: W }); y = doc.y + 4; }
+  }
+  if (r.kind === "proof") { y += 8; doc.font("r").fontSize(9).fill("#92400e").text(t.proofNote, X, y, { width: W }); y = doc.y; }
+
   // Verificación: QR + enlace + código
-  y = Math.max(y + 16, 470);
+  y += 20;
+  if (y + 150 + 70 > doc.page.height - 80) { doc.addPage(); y = 60; }
   doc.roundedRect(X, y, W, 150, 8).lineWidth(1).strokeColor("#c7d2fe").stroke();
   const qr = QRCode.create(r.verify_url, { errorCorrectionLevel: "M" }), n = qr.modules.size, cell = 120 / n;
   doc.fill("#000000");

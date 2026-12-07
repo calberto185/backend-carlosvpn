@@ -21,6 +21,7 @@ const OPEN = ["pending", "verifying"];
 const notify = require("../notify/service");
 const evidenceMsg = (m) => (m && Number.isInteger(Number(m.chat_id)) && Number.isInteger(Number(m.message_id)) ? { chat_id: Number(m.chat_id), message_id: Number(m.message_id) } : null);
 const adminNotify = require("../notify/admin");
+const review = require("./review");
 const { emit } = require("../lib/events");
 // Aviso en tiempo real (panel y área del cliente) de que una orden cambió. Solo ids, nunca datos.
 const changed = (p, action) => { if (p) emit("payment", { payment_id: p.id, client_id: p.client_id, action }); };
@@ -174,6 +175,8 @@ async function reportPayment(db, id, { reference, evidence_url, evidence_msg, ev
   if (!ref && !url && !evidence_file) throw err("Indica la referencia del pago o el comprobante");
   const r = await db.collection("payments").updateOne({ id, state: { $in: OPEN } }, { $set: { state: "verifying", reference: ref || p.reference || "", evidence_url: url, ...(evidenceMsg(evidence_msg) ? { evidence_msg: evidenceMsg(evidence_msg) } : {}), ...(evidence_file ? { evidence_file } : {}), updatedAt: new Date() }, $push: { states: { state: "verifying", at: new Date(), by: "cliente" } } });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
+  // Controles antifraude, constancia de recepción y acceso provisional (nunca frena el envío del comprobante).
+  if (cfg) await review.afterReport(db, cfg, id);
   const out = await getPayment(db, id);
   changed(out, "reported");
   if (cfg) { try { await adminNotify.enqueuePaymentReported(db, cfg, out); } catch (e) { console.error("[notify] aviso al admin:", e.message); } }
@@ -191,6 +194,8 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
     $push: { states: { state: "paid", at: now, by: by || via } },
   });
   const first = !!r.matchedCount; // solo quien cambió el estado "gana"
+  // Si tenía acceso provisional, pasa a ser el plan completo (contado desde que empezó) antes de entregar.
+  if (first) { try { await review.onConfirm(db, cfg, await getPayment(db, id), { fetchImpl }); } catch (e) { console.error("[provisional] confirmar:", e.message); } }
   const fulfilled = await fulfill(db, cfg, id, { fetchImpl });
   const out = await getPayment(db, id);
   if (first) { try { await require("../promo").afterPaid(db, cfg, out, { fetchImpl }); } catch (e) { console.error("[promo] después del pago:", e.message); } }
@@ -208,6 +213,7 @@ async function rejectPayment(db, id, { by, reason, cfg } = {}) {
     $push: { states: { state: "rejected", at: new Date(), by: by || "admin" } },
   });
   if (!r.matchedCount) throw err(`La orden ya está ${p.state}`);
+  if (cfg) await review.onReject(db, cfg, p);
   const out = await getPayment(db, id);
   changed(out, "rejected");
   if (cfg) { try { await notify.enqueueOrderEvent(db, cfg, out, "rejected"); } catch (e) { console.error("[notify] rechazo:", e.message); } }

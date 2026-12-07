@@ -184,8 +184,18 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
   const now = Date.now();
   const extra = Number(input.extra_days || 0); // días trasladados de una suscripción anterior (se suman a los del plan)
   if (!Number.isInteger(extra) || extra < 0 || extra > 3650) throw err("extra_days debe ser un entero entre 0 y 3650");
-  const expires_at = new Date(now + (plan.duration_days + extra) * 864e5).toISOString();
-  const panelExpireAt = panelExpiry(cfg, expires_at); // el panel conserva el servicio durante la gracia
+  // Ajustes solo para esta suscripción (alta manual): otra duración, otro límite de dispositivos u otro tráfico.
+  const days = input.days == null || input.days === "" ? plan.duration_days : Number(input.days);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw err("La duración debe ser de 1 a 3650 días");
+  const hwid = input.hwid_limit == null || input.hwid_limit === "" ? plan.hwid_limit : Number(input.hwid_limit);
+  if (!Number.isInteger(hwid) || hwid < 0 || hwid > 100) throw err("Límite de dispositivos: 0 a 100 (0 = sin límite)");
+  const traffic = input.traffic_gb == null || input.traffic_gb === "" ? plan.traffic : Number(input.traffic_gb) === 0 ? { mode: "unlimited" } : { mode: "quota", gb: Number(input.traffic_gb) };
+  if (traffic.mode === "quota" && !(traffic.gb > 0 && traffic.gb <= 100000)) throw err("Tráfico: GB entre 1 y 100000 (0 = ilimitado)");
+  // Acceso provisional: horas exactas (sin gracia) mientras se revisa el comprobante.
+  const hours = input.hours == null ? null : Number(input.hours);
+  if (hours != null && !(Number.isInteger(hours) && hours >= 1 && hours <= 720)) throw err("Horas: 1 a 720");
+  const expires_at = new Date(now + (hours != null ? hours * 36e5 : (days + extra) * 864e5)).toISOString();
+  const panelExpireAt = panelExpiry(cfg, expires_at, { provisional: !!input.provisional }); // el panel conserva el servicio durante la gracia
   const created = []; // { rw, user, panel_id }
   const accounts = [];
   try {
@@ -195,11 +205,11 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
       const body = {
         username,
         expireAt: panelExpireAt,
-        trafficLimitBytes: plan.traffic.mode === "quota" ? Math.round(plan.traffic.gb * GB) : 0,
-        hwidDeviceLimit: plan.hwid_limit,
+        trafficLimitBytes: traffic.mode === "quota" ? Math.round(traffic.gb * GB) : 0,
+        hwidDeviceLimit: hwid,
         description: String(input.label || "").slice(0, 120) || undefined,
       };
-      if (plan.traffic.mode === "quota") body.trafficLimitStrategy = "NO_RESET";
+      if (traffic.mode === "quota") body.trafficLimitStrategy = "NO_RESET";
       if (panel.squad_uuids && panel.squad_uuids.length) body.activeInternalSquads = panel.squad_uuids;
       if (input.email) body.email = String(input.email).slice(0, 200);
       if (input.telegram_id) body.telegramId = Number(input.telegram_id);
@@ -215,6 +225,8 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
   const doc = {
     id: crypto.randomUUID(), sub_token: generateSubToken(), label: input.label || "", status: "active",
     language: input.language || undefined, expires_at, plan_id: plan.id, accounts, createdAt: new Date(),
+    ...(input.provisional ? { provisional: true, hwid_limit: hwid } : {}),
+    ...(input.meta ? { origin: input.meta } : {}), // alta manual: motivo, pago, nota, quién y ajustes sobre el plan
   };
   if (!doc.language) delete doc.language;
   await db.collection("subscriptions").insertOne(doc);
@@ -228,6 +240,7 @@ const ACTIONS = {
   // Vencimiento absoluto (real + gracia): evita que se acumulen diferencias entre nuestra base y el panel.
   set_expiry: (rw, u, arg) => rw.updateUser({ id: u.id, expireAt: arg.expireAt }),
   reset_traffic: (rw, u) => rw.resetTraffic(u),
+  set_hwid: (rw, u, arg) => rw.updateUser({ id: u.id, hwidDeviceLimit: arg.limit }),
 };
 
 // Aplica la acción en todos los paneles de la suscripción. Nunca lanza: devuelve el resultado por panel.
@@ -253,7 +266,7 @@ async function propagate(db, cfg, sub, action, arg = {}, { fetchImpl } = {}) {
 // Sincroniza el vencimiento (real + gracia) en los paneles y, si se reactivó, vuelve a habilitar al usuario.
 // Devuelve { results, failed }: failed = paneles con error real (los "sin token" no cuentan).
 async function syncExpiry(db, cfg, sub, { reactivated = false, fetchImpl } = {}) {
-  const results = await propagate(db, cfg, sub, "set_expiry", { expireAt: panelExpiry(cfg, sub.expires_at) }, { fetchImpl });
+  const results = await propagate(db, cfg, sub, "set_expiry", { expireAt: panelExpiry(cfg, sub.expires_at, sub) }, { fetchImpl });
   if (reactivated) results.push(...(await propagate(db, cfg, sub, "resume", {}, { fetchImpl })));
   return { results, failed: results.filter((r) => !r.ok && !r.skipped) };
 }

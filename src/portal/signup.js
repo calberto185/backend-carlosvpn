@@ -32,6 +32,9 @@ async function start(db, cfg, input, { ip = "", now = Date.now() } = {}) {
   if (!recover && (!countries.CODE_RE.test(country) || !(await countries.getCountry(db, country)))) throw err("country");
   const lang = normalize(b.lang) || normalize(cfg.defaultLocale) || "es";
   portal.checkPassword(b.password);
+  // Términos y privacidad: casilla obligatoria (sin el campo = página anterior, que mostraba el aviso «al registrarte aceptas»).
+  if (!recover && b.terms === false) throw err("terms");
+  const marketing = b.marketing === true; // promociones: solo si marca la casilla
   if (b.website) return { id: portal.rand(18), sent_to: mask(email) }; // trampa para robots: el campo oculto vino lleno
 
   const prev = await db.collection("portal_signups").find({ email }).toArray();
@@ -41,7 +44,7 @@ async function start(db, cfg, input, { ip = "", now = Date.now() } = {}) {
 
   const id = portal.rand(18);
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
-  await db.collection("portal_signups").insertOne({ id, email, name, country, lang, recover, password_hash: await hashPassword(b.password), code_hash: sha256(`${id}:${code}`),
+  await db.collection("portal_signups").insertOne({ id, email, name, country, lang, recover, marketing, password_hash: await hashPassword(b.password), code_hash: sha256(`${id}:${code}`),
     attempts: 0, ip, expires_at: new Date(now + TTL_MS), createdAt: new Date(now) });
   const mail = msgs.signupEmail(cfg, lang, { code });
   await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `psign|${id}`, kind: "portal_code", k: 0, channel: "email", to: email, lang, subject: mail.subject, text: mail.text,
@@ -66,10 +69,10 @@ async function verify(db, cfg, id, code, { ua = "", now = Date.now() } = {}) {
 
   if (c && c.state === "bloqueado") throw err("blocked", "BLOCKED");
   if (!c) {
-    c = await clients.createClient(db, { name: d.name, email: d.email, country: d.country, lang: d.lang, source: "web", state: "activo" }, "portal");
+    c = await clients.createClient(db, { name: d.name, email: d.email, country: d.country, lang: d.lang, source: "web", state: "activo", terms_accepted: true, marketing: !!d.marketing, consent_via: "web" }, "portal");
     await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: new Date(now), updatedAt: new Date(now) } });
     created = true;
-  }
+  } else if (!d.recover && !c.terms_accepted_at) await db.collection("clients").updateOne({ id: c.id }, { $set: { terms_accepted_at: new Date(now), terms_via: "web" } });
   const portalDoc = { password_hash: d.password_hash, set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false, ...(c.portal && c.portal.mfa ? { mfa: c.portal.mfa } : {}) }; // la verificación en dos pasos se conserva
   await db.collection("clients").updateOne({ id: c.id }, { $set: { portal: portalDoc, portal_keys: portal.loginKeys(c) } });
   await db.collection("portal_sessions").deleteMany({ client_id: c.id });

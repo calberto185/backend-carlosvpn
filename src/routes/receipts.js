@@ -32,6 +32,7 @@ function receiptsRouter({ db, cfg }) {
     await sendPdf(db, res, rc);
   });
   r.get("/api/receipts/payment/:id/pdf", requirePerm("payments", "view"), download("payment"));
+  r.get("/api/receipts/proof/:id/pdf", requirePerm("payments", "view"), download("proof")); // constancia de recepción del comprobante
   r.get("/api/receipts/entry/:id/pdf", requirePerm("finance", "view"), download("entry"));
 
   // Pública (sin sesión): ¿es auténtico este comprobante? Solo un resumen, sin datos personales completos.
