@@ -5,6 +5,9 @@ const { graceMs } = require("../lib/lifecycle");
 async function suspendExpired(db, cfg, { fetchImpl, now = Date.now() } = {}) {
   const limit = new Date(now - graceMs(cfg)).toISOString();
   const due = await db.collection("subscriptions").find({ status: "active", expires_at: { $lt: limit } }).limit(500).toArray();
+  // El acceso provisional no tiene gracia: se suspende al vencer.
+  const prov = await db.collection("subscriptions").find({ status: "active", provisional: true, expires_at: { $lt: new Date(now).toISOString() } }).limit(500).toArray();
+  for (const s of prov) if (!due.some((d) => d.id === s.id)) due.push(s);
   const done = [];
   for (const s of due) {
     // Reclamo atómico: si otra instancia ya la suspendió, no se repite.

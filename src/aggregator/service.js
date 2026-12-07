@@ -34,7 +34,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const lang = resolveLocale({ userLang: sub.language, queryLang: locale, defaultLocale: cfg.defaultLocale });
 
   const expiresMs = sub.expires_at ? new Date(sub.expires_at).getTime() : 0;
-  const pastGrace = Boolean(expiresMs && expiresMs + graceMs(cfg) < Date.now());
+  const pastGrace = Boolean(expiresMs && expiresMs + graceMs(cfg, sub) < Date.now());
   if (sub.status !== "active" || pastGrace) {
     if (cfg.expiredResponse === "403") return { status: 403, json: { error: "inactive", message: t(lang, "sub.inactive") } };
     const kind = sub.status === "revoked" ? "revoked" : (pastGrace || sub.suspended_reason === "expired") ? "expired" : "suspended";

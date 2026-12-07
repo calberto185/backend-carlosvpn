@@ -27,7 +27,7 @@ async function save(db, payment, buf, { by = "cliente", now = Date.now() } = {})
   await db.collection("payment_files").insertOne(doc);
   const all = (await db.collection("payment_files").find({ payment_id: payment.id }).toArray()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   for (const old of all.slice(MAX_PER_PAYMENT)) await db.collection("payment_files").deleteOne({ id: old.id });
-  return { id: doc.id, mime: doc.mime, ext: doc.ext, size: doc.size, at: doc.createdAt };
+  return { id: doc.id, mime: doc.mime, ext: doc.ext, size: doc.size, sha256: doc.sha256, at: doc.createdAt };
 }
 
 // El último comprobante de una orden (con sus bytes). data puede venir como Binary de MongoDB.
@@ -49,4 +49,12 @@ function send(res, f, name) {
   res.end(f.data);
 }
 
-module.exports = { sniff, save, latest, send, MAX_BYTES };
+// Un archivo concreto por su id (con sus bytes).
+async function byId(db, fileId) {
+  const f = fileId ? await db.collection("payment_files").findOne({ id: fileId }) : null;
+  if (!f) return null;
+  const data = Buffer.isBuffer(f.data) ? f.data : f.data && f.data.buffer ? Buffer.from(f.data.buffer) : Buffer.from(f.data || []);
+  return { ...f, data };
+}
+
+module.exports = { sniff, save, latest, byId, send, MAX_BYTES };

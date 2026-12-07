@@ -97,6 +97,8 @@ function presentSubscription(s, { publicBaseUrl, full = false, cfg } = {}) {
     id: s.id, label: s.label || "", status: s.status, suspended_reason: s.suspended_reason || null, phase: phase(cfg, s), expires_at: s.expires_at, language: s.language || null,
     plan_id: s.plan_id || null, client_id: s.client_id || null, replaced_by: s.replaced_by || null, panels: (s.accounts || []).map((a) => a.panel_id), createdAt: s.createdAt,
     token_prefix: String(s.sub_token || "").slice(0, 6),
+    // Alta manual: motivo (venta, prueba, cortesía, compensación, reposición), nota, pago, quién y ajustes sobre el plan.
+    origin: s.origin ? { reason: s.origin.reason, note: s.origin.note || "", payment_id: s.origin.payment_id || null, by: s.origin.by || "", at: s.origin.at, overrides: s.origin.overrides || {} } : null,
   };
   if (full) out.url = `${publicBaseUrl}/s/${s.sub_token}`;
   return out;

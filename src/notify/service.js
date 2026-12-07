@@ -43,7 +43,7 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
   const subs = await db.collection("subscriptions").find({ expires_at: { $gte: new Date(now - back).toISOString(), $lte: new Date(now + span).toISOString() } }).toArray();
   const created = [];
   for (const sub of subs) {
-    if (!sub.client_id) continue;
+    if (!sub.client_id || sub.provisional) continue; // acceso provisional: no se avisa de vencimiento
     const k = dueOffset(cfg, sub, now);
     if (k === null) continue;
     const client = await db.collection("clients").findOne({ id: sub.client_id });
@@ -71,7 +71,17 @@ async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } =
   const lang = normalize(payment.lang) || normalize(client.lang) || cfg.defaultLocale;
   const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName };
   let kind = "rejected";
-  if (event === "delivered") {
+  if (event === "provisional") {
+    // Acceso provisional (comprobante en revisión): la hora exacta en la zona horaria del cliente.
+    const sid = payment.renew_mode === "keep" ? payment.subscription_id : payment.delivered_subscription_id;
+    const sub = sid && await db.collection("subscriptions").findOne({ id: sid });
+    if (!sub) return null;
+    kind = payment.renew_mode === "keep" ? "provisionalKeep" : "provisional";
+    let date;
+    const tz = client.timezone || "UTC";
+    try { date = new Date(sub.expires_at).toLocaleString(lang === "es" ? "es-PE" : lang, { timeZone: tz, dateStyle: "medium", timeStyle: "short" }) + ` (${tz})`; } catch { date = new Date(sub.expires_at).toISOString().replace("T", " ").slice(0, 16) + " UTC"; }
+    Object.assign(vars, { label: sub.label || client.name || "VPN", date, url: `${cfg.publicBaseUrl}/s/${sub.sub_token}` });
+  } else if (event === "delivered") {
     const sub = payment.subscription_id && await db.collection("subscriptions").findOne({ id: payment.subscription_id });
     if (!sub) return null;
     kind = (payment.renew_mode || "new") === "keep" ? "renewed" : "delivered";

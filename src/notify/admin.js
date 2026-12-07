@@ -49,6 +49,8 @@ async function enqueuePaymentReported(db, cfg, p, { now = Date.now(), again = fa
     p.reference ? `🧾 Ref: ${p.reference}` : "",
     p.evidence_url ? `🔗 ${p.evidence_url}` : "",
     p.evidence_file ? `📎 Comprobante: ${p.evidence_file.mime === "application/pdf" ? "PDF" : "imagen"}` : "",
+    ...((p.review && p.review.alerts) || []).map((a) => `⚠️ ${a.detail}${a.same_client === false ? " (otro cliente)" : ""}`),
+    p.provisional && p.provisional.state === "active" ? `⏳ Acceso provisional: ${p.provisional.tier === "full" ? "plan completo (cliente confiable)" : `${p.provisional.hours} h · ${p.provisional.devices} disp.`}` : "",
     `🆔 ${p.id}`,
   ].filter(Boolean).join("\n");
   const tag = again ? `again${now}` : "reported";

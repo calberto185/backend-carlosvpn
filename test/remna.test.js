@@ -81,7 +81,7 @@ test("aprovisionar desde plan: cuerpo correcto en el panel y suscripción con la
   await addPanel(s.db, "rw1", stub, { squad_uuids: [sq] });
   await plans.createPlan(s.db, { id: "mensual", names: { es: "Mensual" }, price: { amount: 5, currency: "USD" }, duration_days: 30, traffic: { mode: "quota", gb: 100 }, hwid_limit: 3, panel_ids: ["rw1"], active: true });
   const adm = await s.login("admin@test.com");
-  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "mensual", label: "Cliente Juan", language: "ru", email: "juan@x.com" } });
+  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "mensual", label: "Cliente Juan", language: "ru", email: "juan@x.com", reason: "trial" } });
   assert.equal(r.status, 201);
   const out = await r.json();
   assert.match(out.subscription.url, /^https:\/\/vpn\.carlosvm\.me\/s\/[A-Za-z0-9_-]{20,}$/);
@@ -98,7 +98,8 @@ test("aprovisionar desde plan: cuerpo correcto en el panel y suscripción con la
   assert.equal(stub.log.filter((l) => l.url === "/api/users" && l.method === "POST").pop().body.trafficLimitBytes, 0);
   // permisos y validación
   for (const email of ["gerente@test.com", "soporte@test.com"]) assert.equal((await s.call("/api/subscriptions/provision", { method: "POST", token: await s.login(email), body: { plan_id: "mensual" } })).status, 403);
-  assert.equal((await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "nada" } })).status, 400);
+  assert.equal((await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "nada", reason: "trial" } })).status, 400);
+  assert.equal((await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "mensual" } })).status, 400, "sin motivo no se crea");
 });
 
 test("aprovisionar: si falla el segundo panel se deshace el primero y no queda suscripción", async (t) => {
@@ -106,7 +107,7 @@ test("aprovisionar: si falla el segundo panel se deshace el primero y no queda s
   await addPanel(s.db, "rw1", ok); await addPanel(s.db, "rw2", bad);
   await plans.createPlan(s.db, { id: "dos", names: { es: "Dos" }, price: { amount: 1, currency: "USD" }, duration_days: 30, traffic: { mode: "unlimited" }, hwid_limit: 2, panel_ids: ["rw1", "rw2"] });
   const adm = await s.login("admin@test.com");
-  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "dos" } });
+  const r = await s.call("/api/subscriptions/provision", { method: "POST", token: adm, body: { plan_id: "dos", reason: "trial" } });
   assert.equal(r.status, 502);
   assert.equal(ok.users.size, 0, "el usuario del primer panel se eliminó");
   assert.equal((await s.db.collection("subscriptions").find({}).toArray()).length, 0);

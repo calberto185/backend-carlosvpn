@@ -73,6 +73,8 @@ test("compra completa por Telegram: país → plan → método → orden → 'ya
   assert.match(s.last().text, /Recibido/);
   const p = await s.db.collection("payments").findOne({ id: orderId }); assert.equal(p.state, "verifying"); assert.equal(p.reference, "OP-123456");
   await s.tap(`st:${orderId}`); assert.match(s.last().text, /Verificando/);
+  // Cliente nuevo con n.º de operación y sin alertas: acceso provisional mientras se revisa.
+  assert.equal(await s.bot.pump(), 1); assert.match(s.last().text, /revisión/); assert.match(s.last().text, /acceso provisional/); assert.match(s.last().text, /\/s\//);
   await s.call(`/api/payments/${orderId}/confirm`, { method: "POST", token: await s.adm() });
   const before = s.out.length;
   assert.equal(await s.bot.pump(), 1);

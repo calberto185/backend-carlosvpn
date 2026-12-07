@@ -419,8 +419,9 @@ function portalRouter({ db, cfg, fetchImpl }) {
   r.get("/api/portal/orders/:id/receipt", auth, wrap(async (req, res) => {
     const p = await db.collection("payments").findOne({ id: req.params.id });
     if (!p || p.client_id !== req.client.id) return res.status(404).json({ error: "not_found" });
-    let rc; try { rc = await require("../receipts").ensure(db, cfg, "payment", p.id); }
-    catch (e) { if (e.code === "NOT_PAID") return res.status(409).json({ error: "not_paid" }); throw e; }
+    // ?kind=proof → constancia de recepción del comprobante (pago en revisión)
+    let rc; try { rc = await require("../receipts").ensure(db, cfg, req.query.kind === "proof" ? "proof" : "payment", p.id); }
+    catch (e) { if (e.code === "NOT_PAID") return res.status(409).json({ error: "not_paid" }); if (e.code === "NOT_FOUND") return res.status(404).json({ error: "not_found" }); throw e; }
     await log(req, "portal_receipt", rc.number);
     await require("./receipts").sendPdf(db, res, rc);
   }));
@@ -439,7 +440,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
     catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
     const out = p.state === "verifying"
       // Ya estaba en revisión (cambió el archivo): se actualiza y se vuelve a avisar.
-      ? await (async () => { await db.collection("payments").updateOne({ id: p.id }, { $set: { evidence_file: file, updatedAt: new Date() } }); const x = await payments.getPayment(db, p.id); await adminNotify.enqueuePaymentReported(db, cfg, x, { again: true }).catch((e) => console.error("[notify]", e.message)); emit("payment", { payment_id: x.id, client_id: x.client_id, action: "reported" }); return x; })()
+      ? await (async () => { await db.collection("payments").updateOne({ id: p.id }, { $set: { evidence_file: file, updatedAt: new Date() } }); await require("../payments/review").afterReport(db, cfg, p.id, { fetchImpl }); const x = await payments.getPayment(db, p.id); await adminNotify.enqueuePaymentReported(db, cfg, x, { again: true }).catch((e) => console.error("[notify]", e.message)); emit("payment", { payment_id: x.id, client_id: x.client_id, action: "reported" }); return x; })()
       : await payments.reportPayment(db, p.id, { reference: String(req.query.reference || "").slice(0, 200), evidence_file: file }, { clientId: req.client.id, cfg });
     await log(req, "payment_report", p.id, { file: file.mime, size: file.size });
     res.json({ order: await catalog.orderView(db, cfg, out, langOfClient(req)) });

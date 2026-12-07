@@ -180,7 +180,7 @@ async function runRenewalOffers(db, cfg, { now = Date.now() } = {}) {
   let n = 0;
   for (const sub of await C(db, "subscriptions").find({ status: "active" }).toArray()) {
     const exp = new Date(sub.expires_at).getTime();
-    if (!sub.client_id || !exp || exp <= now || exp - now > s.days_before * DAY) continue;
+    if (!sub.client_id || sub.provisional || !exp || exp <= now || exp - now > s.days_before * DAY) continue;
     const key = `renewal|${sub.id}|${sub.expires_at}`;
     if (await C(db, "coupons").findOne({ offer_key: key })) continue;
     const client = await C(db, "clients").findOne({ id: sub.client_id });

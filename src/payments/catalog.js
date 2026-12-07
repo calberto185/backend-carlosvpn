@@ -66,6 +66,12 @@ async function orderView(db, cfg, p, lang) {
     const s = await ops.getSubscriptionById(db, p.subscription_id);
     if (s) out.subscription_url = `${cfg.publicBaseUrl}/s/${s.sub_token}`;
   }
+  // Acceso provisional mientras se revisa el comprobante (las alertas internas no se muestran al cliente).
+  if (p.provisional && p.provisional.state === "active") {
+    const s = await ops.getSubscriptionById(db, p.provisional.sub_id);
+    if (s) out.provisional = { tier: p.provisional.tier, mode: p.provisional.mode, expires_at: s.expires_at, devices: p.provisional.devices || null, subscription_url: `${cfg.publicBaseUrl}/s/${s.sub_token}` };
+  }
+  out.proof_receipt = !out.automatic && ["verifying", "paid", "rejected"].includes(p.state) && !!(p.reference || (p.evidence_file && p.evidence_file.sha256));
   return out;
 }
 

@@ -53,7 +53,7 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
   const withClient = async (list) => {
     const ids = [...new Set(list.map((p) => p.client_id).filter(Boolean))];
     const cs = new Map((await Promise.all(ids.map((id) => db.collection("clients").findOne({ id })))).filter(Boolean).map((c) => [c.id, c]));
-    return list.map((p) => { const c = cs.get(p.client_id); return { ...p, client: c ? { id: c.id, name: c.name, telegram_id: c.telegram_id || null, telegram_username: c.telegram_username || "", email: c.email || "", whatsapp: c.whatsapp || "", country: c.country || "" } : null }; });
+    return list.map((p) => { const c = cs.get(p.client_id); return { ...p, client: c ? { id: c.id, name: c.name, telegram_id: c.telegram_id || null, telegram_username: c.telegram_username || "", email: c.email || "", whatsapp: c.whatsapp || "", country: c.country || "", proof_rejections: Number(c.proof_rejections || 0) } : null }; });
   };
   r.get("/api/payments", requirePerm("payments", "view"), wrap(async (req, res) => {
     const { state, client_id, q, limit } = req.query;
@@ -64,6 +64,12 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
     const rows = await payments.listPayments(db, { state: "verifying", limit: 500 });
     const oldest = rows.length ? Math.max(...rows.map((p) => Date.now() - new Date(p.updatedAt).getTime())) : 0;
     res.json({ attention: rows.length, oldest_minutes: Math.round(oldest / 60e3) });
+  }));
+  // Política de comprobantes: acceso provisional mientras se revisa y controles antifraude.
+  r.get("/api/proof-policy", requirePerm("payments", "view"), wrap(async (_req, res) => { res.json({ policy: await require("../payments/review").policy(db) }); }));
+  r.put("/api/proof-policy", requirePerm("settings/payment-methods", "update"), wrap(async (req, res) => {
+    try { const pol = await require("../payments/review").savePolicy(db, req.body || {}, { by: actor(req) }); await audit(db, req, "proof_policy_update", "proof_policy", pol); res.json({ policy: pol }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
   }));
   r.get("/api/payments/:id", requirePerm("payments", "view"), wrap(async (req, res) => {
     const p = await payments.getPayment(db, req.params.id);
