@@ -1,0 +1,121 @@
+// Dibuja el comprobante en PDF (pdfkit + DejaVu Sans: latín y cirílico). El QR se dibuja como vector (nítido al imprimir).
+// Dentro del PDF (metadatos) van también los datos firmados, la firma y la clave: se puede verificar sin conexión.
+const path = require("path");
+const PDFDocument = require("pdfkit");
+const QRCode = require("qrcode");
+
+const FONT = path.join(__dirname, "..", "assets", "fonts", "DejaVuSans.ttf");
+const BOLD = path.join(__dirname, "..", "assets", "fonts", "DejaVuSans-Bold.ttf");
+
+const L = {
+  es: { payment: "Comprobante de pago", entry: "Comprobante de movimiento", number: "N.º", issued: "Emitido", status: "Estado", paid: "PAGADO", client: "Cliente", contact: "Contacto",
+    paidAt: "Fecha de pago", concept: "Concepto", amount: "Importe", days: "días", discount: "Descuento", total: "Total", method: "Método de pago", reference: "Referencia", order: "Pedido",
+    type: "Tipo", income: "Ingreso", expense: "Gasto", refund: "Reembolso", transfer: "Traspaso", date: "Fecha", category: "Categoría", account: "Cuenta", toAccount: "Cuenta destino",
+    counterparty: "Tercero", description: "Descripción", by: "Registrado por", verify: "Verifica la autenticidad de este comprobante", code: "Código de verificación",
+    signed: "Firmado digitalmente por el sistema", key: "Clave", signature: "Firma (Ed25519)", hash: "Huella de los datos (SHA-256)",
+    note: "Documento emitido electrónicamente por el sistema y firmado digitalmente; no requiere firma manuscrita. No reemplaza una boleta ni una factura electrónica.",
+    renew: { new: "Suscripción nueva", keep: "Renovación (se suman los días)", replace: "Renovación (suscripción nueva)" } },
+  en: { payment: "Payment receipt", entry: "Transaction voucher", number: "No.", issued: "Issued", status: "Status", paid: "PAID", client: "Client", contact: "Contact",
+    paidAt: "Payment date", concept: "Description", amount: "Amount", days: "days", discount: "Discount", total: "Total", method: "Payment method", reference: "Reference", order: "Order",
+    type: "Type", income: "Income", expense: "Expense", refund: "Refund", transfer: "Transfer", date: "Date", category: "Category", account: "Account", toAccount: "Destination account",
+    counterparty: "Counterparty", description: "Description", by: "Recorded by", verify: "Verify the authenticity of this receipt", code: "Verification code",
+    signed: "Digitally signed by the system", key: "Key", signature: "Signature (Ed25519)", hash: "Data fingerprint (SHA-256)",
+    note: "Document issued electronically by the system and digitally signed; no handwritten signature required. It does not replace a tax invoice.",
+    renew: { new: "New subscription", keep: "Renewal (days added)", replace: "Renewal (new subscription)" } },
+  ru: { payment: "Квитанция об оплате", entry: "Документ об операции", number: "№", issued: "Выдана", status: "Статус", paid: "ОПЛАЧЕНО", client: "Клиент", contact: "Контакт",
+    paidAt: "Дата оплаты", concept: "Назначение", amount: "Сумма", days: "дн.", discount: "Скидка", total: "Итого", method: "Способ оплаты", reference: "Референс", order: "Заказ",
+    type: "Тип", income: "Доход", expense: "Расход", refund: "Возврат", transfer: "Перевод", date: "Дата", category: "Категория", account: "Счёт", toAccount: "Счёт получателя",
+    counterparty: "Контрагент", description: "Описание", by: "Записал", verify: "Проверьте подлинность этой квитанции", code: "Код проверки",
+    signed: "Подписано цифровой подписью системы", key: "Ключ", signature: "Подпись (Ed25519)", hash: "Отпечаток данных (SHA-256)",
+    note: "Документ сформирован системой в электронном виде и подписан цифровой подписью; собственноручная подпись не требуется. Не заменяет фискальный чек или счёт-фактуру.",
+    renew: { new: "Новая подписка", keep: "Продление (дни добавлены)", replace: "Продление (новая подписка)" } },
+};
+const T = (lang) => L[lang] || L.en;
+const money = (n, cur) => `${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur || ""}`.trim();
+const when = (d, lang) => { try { return new Date(d).toLocaleString(lang === "ru" ? "ru-RU" : lang === "en" ? "en-GB" : "es-PE", { timeZone: "America/Lima", dateStyle: "medium", timeStyle: "short" }) + " (GMT-5)"; } catch { return String(d); } };
+
+// Devuelve el PDF (Buffer). r = { number, code, kind, issued_at, payload, signature, key_id, data_hash, verify_url, brand, logo }
+async function render(r, lang) {
+  const t = T(lang), d = r.payload.data;
+  const doc = new PDFDocument({ size: "A4", margin: 48, info: {
+    Title: `${t[r.kind] || t.payment} ${r.number}`, Author: r.brand, Creator: `${r.brand} — sistema`, Producer: r.brand, CreationDate: new Date(r.issued_at), ModDate: new Date(r.issued_at),
+    // Datos firmados + firma: verificables sin conexión con la clave pública del sistema.
+    ReceiptPayload: Buffer.from(r.canonical, "utf8").toString("base64"), ReceiptSignature: r.signature, ReceiptKeyId: r.key_id, ReceiptAlgorithm: "Ed25519" } });
+  doc.registerFont("r", FONT); doc.registerFont("b", BOLD);
+  const chunks = []; doc.on("data", (c) => chunks.push(c));
+  const done = new Promise((res) => doc.on("end", () => res(Buffer.concat(chunks))));
+  const W = doc.page.width - 96, X = 48, PRIMARY = "#4f46e5";
+
+  // Cabecera
+  doc.rect(0, 0, doc.page.width, 96).fill(PRIMARY);
+  let tx = X;
+  if (r.logo) { try { doc.image(r.logo, X, 22, { fit: [52, 52] }); tx = X + 64; } catch { /* logo no compatible */ } }
+  doc.fill("#ffffff").font("b").fontSize(20).text(r.brand, tx, 28, { width: W - (tx - X) - 160 });
+  doc.font("r").fontSize(10).text(t[r.kind] || t.payment, tx, 56);
+  doc.font("b").fontSize(11).text(`${t.number} ${r.number}`, X + W - 170, 30, { width: 170, align: "right" });
+  doc.font("r").fontSize(9).text(`${t.issued}: ${when(r.issued_at, lang)}`, X + W - 210, 50, { width: 210, align: "right" });
+
+  doc.fill("#111827");
+  let y = 120;
+  const row = (k, v, opts = {}) => {
+    doc.font("r").fontSize(9).fill("#6b7280").text(k, X, y, { width: 150 });
+    doc.font(opts.bold ? "b" : "r").fontSize(opts.size || 10).fill("#111827").text(String(v ?? "—"), X + 155, y, { width: W - 155 });
+    y = Math.max(doc.y, y + 14) + 6;
+  };
+
+  if (r.kind === "payment") {
+    doc.roundedRect(X + W - 110, y - 4, 110, 24, 6).fill("#059669");
+    doc.fill("#ffffff").font("b").fontSize(11).text(t.paid, X + W - 110, y + 2, { width: 110, align: "center" }); doc.fill("#111827");
+    row(t.client, d.client.name, { bold: true });
+    if (d.client.contact) row(t.contact, d.client.contact);
+    row(t.paidAt, when(d.paid_at, lang));
+    row(t.order, d.order);
+    y += 8;
+    // Tabla
+    doc.rect(X, y, W, 22).fill("#f3f4f6"); doc.fill("#374151").font("b").fontSize(9).text(t.concept, X + 8, y + 7).text(t.amount, X + W - 158, y + 7, { width: 150, align: "right" });
+    y += 30;
+    const line = (a, b, bold) => { doc.font(bold ? "b" : "r").fontSize(bold ? 12 : 10).fill("#111827").text(a, X + 8, y, { width: W - 180 }); const yy = doc.y; doc.text(b, X + W - 158, y, { width: 150, align: "right" }); y = Math.max(yy, doc.y) + 8; };
+    line(`${d.concept}${d.duration_days ? ` — ${d.duration_days} ${t.days}` : ""}${d.mode ? `\n${t.renew[d.mode] || ""}` : ""}`, money(d.list_amount ?? d.amount, d.currency));
+    if (d.discount) line(`${t.discount}${d.discount.label ? ` (${d.discount.label})` : ""}`, `− ${money(d.discount.amount, d.currency)}`);
+    doc.moveTo(X, y).lineTo(X + W, y).strokeColor("#d1d5db").stroke(); y += 8;
+    line(t.total, money(d.amount, d.currency), true);
+    y += 6;
+    row(t.method, d.method);
+    if (d.reference) row(t.reference, d.reference);
+  } else {
+    row(t.type, t[d.type] || d.type, { bold: true });
+    row(t.date, d.date);
+    row(t.amount, money(d.amount, d.currency), { bold: true, size: 13 });
+    row(t.category, d.category);
+    if (d.account) row(t.account, d.account);
+    if (d.to_account) row(t.toAccount, d.to_account);
+    if (d.counterparty) row(t.counterparty, d.counterparty);
+    if (d.description) row(t.description, d.description);
+    if (d.reference) row(t.reference, d.reference);
+    if (d.by) row(t.by, d.by);
+  }
+
+  // Verificación: QR + enlace + código
+  y = Math.max(y + 16, 470);
+  doc.roundedRect(X, y, W, 150, 8).lineWidth(1).strokeColor("#c7d2fe").stroke();
+  const qr = QRCode.create(r.verify_url, { errorCorrectionLevel: "M" }), n = qr.modules.size, cell = 120 / n;
+  doc.fill("#000000");
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (qr.modules.get(i, j)) doc.rect(X + 15 + j * cell, y + 15 + i * cell, cell + 0.05, cell + 0.05).fill();
+  const vx = X + 150, vw = W - 165;
+  doc.fill("#111827").font("b").fontSize(11).text(t.verify, vx, y + 16, { width: vw });
+  doc.font("r").fontSize(9).fill(PRIMARY).text(r.verify_url, vx, doc.y + 4, { width: vw, link: r.verify_url, underline: false });
+  doc.fill("#6b7280").fontSize(9).text(t.code, vx, doc.y + 8, { width: vw });
+  doc.fill("#111827").font("b").fontSize(16).text(r.code, vx, doc.y + 2, { width: vw, characterSpacing: 2 });
+  y += 166;
+
+  // Firma
+  doc.font("b").fontSize(9).fill("#111827").text(`🔏 ${t.signed}: ${r.brand}`.replace("🔏 ", ""), X, y, { width: W });
+  doc.font("r").fontSize(7.5).fill("#4b5563")
+    .text(`${t.key}: ${r.key_id} · ${t.hash}: ${r.data_hash}`, X, doc.y + 3, { width: W })
+    .text(`${t.signature}: ${r.signature}`, X, doc.y + 2, { width: W });
+  doc.font("r").fontSize(7.5).fill("#6b7280").text(t.note, X, doc.page.height - 70, { width: W, align: "center" });
+  doc.end();
+  return done;
+}
+
+module.exports = { render, labels: T };

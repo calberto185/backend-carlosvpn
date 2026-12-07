@@ -416,6 +416,14 @@ function portalRouter({ db, cfg, fetchImpl }) {
   }));
   r.get("/api/portal/referral", auth, wrap(async (req, res) => { res.json(await require("../promo").referralInfo(db, cfg, req.client.id, { lang: langOfClient(req) })); }));
   r.post("/api/portal/referral/attach", auth, wrap(async (req, res) => { res.json(await require("../promo").attach(db, req.client.id, (req.body || {}).code)); }));
+  r.get("/api/portal/orders/:id/receipt", auth, wrap(async (req, res) => {
+    const p = await db.collection("payments").findOne({ id: req.params.id });
+    if (!p || p.client_id !== req.client.id) return res.status(404).json({ error: "not_found" });
+    let rc; try { rc = await require("../receipts").ensure(db, cfg, "payment", p.id); }
+    catch (e) { if (e.code === "NOT_PAID") return res.status(409).json({ error: "not_paid" }); throw e; }
+    await log(req, "portal_receipt", rc.number);
+    await require("./receipts").sendPdf(db, res, rc);
+  }));
   r.get("/api/portal/orders/:id", auth, wrap(async (req, res) => {
     let p = await myOrder(req, res); if (!p) return;
     if ((await payments.syncGateway(db, cfg, p, { fetchImpl }))?.paid) p = await payments.getPayment(db, p.id);

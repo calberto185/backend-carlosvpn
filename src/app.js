@@ -31,6 +31,7 @@ const { usageRouter } = require("./routes/usage");
 const { gatewaysRouter } = require("./routes/gateways");
 const { brandRouter } = require("./routes/brand");
 const { appsRouter } = require("./routes/apps");
+const { receiptsRouter } = require("./routes/receipts");
 const { createRecorder } = require("./apidocs/recorder");
 
 function createApp({ repo, providers, cfg, db, fetchImpl }) {
@@ -77,6 +78,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(gatewaysRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(brandRouter({ db, cfg }));
     app.use(appsRouter({ db, cfg }));
+    app.use(receiptsRouter({ db, cfg }));
   }
   app.use((e, req, res, _next) => {
     if (e && e.code === "VALIDATION") return res.status(400).json({ error: "validation", message: e.message });
