@@ -52,10 +52,10 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
 
   const big = Object.fromEntries(Object.keys(v.defaults.es).map((k) => [k, `${k} ${"x".repeat(200)}`])); // ~11 KB por idioma
   const put = await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: {
-    brand: "SVION", theme: { mode: "light", primary: "#FF0066", accent: "#00aa88", hero_from: "#111111", hero_to: "#222222", radius: "xl" }, font: "rounded",
+    theme: { mode: "light", primary: "#FF0066", accent: "#00aa88", hero_from: "#111111", hero_to: "#222222", radius: "xl" }, font: "rounded",
     languages: { enabled: ["es", "ru"], default: "ru" },
     texts: { es: { ...big, "hero.title": "La VPN que sí funciona", "cart.title": "Tu carrito" }, ru: big },
-    meta: { title: { es: "SVION — VPN" }, description: { es: "VPN para Perú y Rusia" }, keywords: { es: "vpn, rusia" }, index: true },
+    meta: { index: true },
     sections: { how: false },
     plans: { anual: { order: -1, badge: { es: "Ahorra 20%" } }, trimestral: { hidden: true } },
   } });
@@ -63,12 +63,15 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
   assert.equal(put.json.settings.theme.primary, "#ff0066");
   assert.equal(put.json.settings.texts.es["cart.title"], undefined, "igual al de fábrica no se guarda");
 
+  // Marca (nombre, logo, metadatos): panel → Marca, la tienda la usa.
+  assert.equal((await s.call("/api/brand-admin", { method: "PUT", token: s.adm, body: { name: "SVION", meta: { title: { es: "SVION — VPN" }, description: { es: "VPN para Perú y Rusia" }, keywords: { es: "vpn, rusia" } } } })).status, 200);
   // Archivos: tipo real por contenido
-  assert.equal((await s.call("/api/shop-admin/assets/logo", { method: "POST", token: s.adm, raw: Buffer.from("<svg onload=alert(1)>") })).status, 400, "nada de SVG");
+  assert.equal((await s.call("/api/brand-admin/assets/logo", { method: "POST", token: s.adm, raw: Buffer.from("<svg onload=alert(1)>") })).status, 400, "nada de SVG");
   assert.equal((await s.call("/api/shop-admin/assets/font", { method: "POST", token: s.adm, raw: PNG })).status, 400);
-  const lg = await s.call("/api/shop-admin/assets/logo", { method: "POST", token: s.adm, raw: PNG });
-  assert.equal(lg.status, 200); assert.match(lg.json.assets.logo.url, /^\/api\/shop\/assets\/logo\?v=[0-9a-f]{12}$/);
-  const a = await s.call(lg.json.assets.logo.url);
+  assert.equal((await s.call("/api/shop-admin/assets/logo", { method: "POST", token: s.adm, raw: PNG })).status, 404, "el logo ya no es de la tienda");
+  const lg = await s.call("/api/brand-admin/assets/logo", { method: "POST", token: s.adm, raw: PNG });
+  assert.equal(lg.status, 200); assert.match(lg.json.assets.logo.url, /^\/api\/brand\/assets\/logo\?v=[0-9a-f]{12}$/);
+  const a = await s.call(lg.json.assets.logo.url.replace("/api/brand/", "/api/shop/brand/"));
   assert.equal(a.status, 200); assert.equal(a.headers.get("content-type"), "image/png"); assert.match(a.headers.get("cache-control"), /immutable/);
 
   // Lo que recibe la tienda
@@ -80,7 +83,7 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
   assert.equal(cc.contact_email, "soporte@carlosvm.me"); assert.equal(cc.bot_url, "", "Telegram desactivado en el botón de contacto");
   assert.equal(c.brand, "SVION"); assert.equal(c.lang, "es"); assert.deepEqual(c.languages, { enabled: ["es", "ru"], default: "ru" });
   assert.equal(c.strings["hero.title"], "La VPN que sí funciona"); assert.equal(c.theme.radius, "xl"); assert.match(c.font_stack, /ui-rounded/);
-  assert.equal(c.sections.how, false); assert.equal(c.logo_url, lg.json.assets.logo.url);
+  assert.equal(c.sections.how, false); assert.equal(c.logo_url, lg.json.assets.logo.url.replace("/api/brand/", "/api/shop/brand/"));
   assert.equal((await s.call("/api/shop/config?lang=zh", { headers: { "accept-language": "zh-CN,en;q=0.8" } })).json.lang, "ru", "idioma no activo → el de por defecto");
   const cat = (await s.call("/api/shop/catalog?country=PE&lang=es")).json;
   assert.deepEqual(cat.plans.map((p) => [p.id, p.badge]), [["anual", "Ahorra 20%"], ["mensual", ""]], "oculto fuera, orden y etiqueta del panel");
@@ -90,12 +93,13 @@ test("el admin ajusta la tienda y la tienda pública lo refleja (tema, idiomas, 
   assert.equal(h.status, 200);
   assert.equal((await s.call("/api/shop/html?p=/", { method: "HEAD", headers: { "x-forwarded-host": "vpnshop.carlosvm.me" } })).status, 200, "HEAD (monitores como UptimeRobot) también responde");
   assert.match(h.text, /<html lang="es" dir="ltr">/); assert.match(h.text, /<title>SVION — VPN<\/title>/); assert.match(h.text, /<meta name="description" content="VPN para Perú y Rusia">/);
-  assert.match(h.text, /og:image" content="https:\/\/vpnshop\.carlosvm\.me\/api\/shop\/assets\/logo\?v=/); assert.match(h.text, /hreflang="ru"/); assert.match(h.text, /main-ABC\.js/);
+  assert.match(h.text, /og:image" content="https:\/\/vpnshop\.carlosvm\.me\/api\/shop\/brand\/assets\/logo\?v=/); assert.match(h.text, /hreflang="ru"/); assert.match(h.text, /main-ABC\.js/);
   assert.equal((h.text.match(/<title>/g) || []).length, 1);
   const hp = await s.call("/api/shop/html?p=/plan/anual", { headers: { "x-forwarded-host": "vpnshop.carlosvm.me", "accept-language": "es" } });
   assert.match(hp.text, /<title>Plan anual · SVION<\/title>/); assert.match(hp.text, /content="Desc anual"/);
   // Escapado: nada del admin puede romper el HTML
-  await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: { meta: { title: { es: '"><script>alert(1)</script>' }, index: false } } });
+  await s.call("/api/brand-admin", { method: "PUT", token: s.adm, body: { meta: { title: { es: '"><script>alert(1)</script>' } } } });
+  await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: { meta: { index: false } } });
   const he = (await s.call("/api/shop/html?p=/", { headers: { "accept-language": "es" } })).text;
   assert.ok(!he.includes("<script>alert(1)")); assert.match(he, /noindex/);
 });

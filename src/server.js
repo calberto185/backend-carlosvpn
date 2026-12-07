@@ -63,6 +63,7 @@ async function main() {
   await db.collection("wa_inbound").createIndex({ createdAt: 1 }, { expireAfterSeconds: 3 * 86400 }); // mensajes de WhatsApp ya procesados
   await db.collection("wa_contacts").createIndex({ id: 1 }, { unique: true });
   await require("./admin/whatsappSettings").apply(db, cfg); // números de admin y si el bot de WhatsApp está activo
+  await require("./admin/brand").apply(db, cfg); // nombre del proyecto (panel → Marca; vacío = .env)
   await require("./payments/gatewaySettings").apply(db, cfg); // claves de pasarelas (panel + .env)
   await require("./admin/telegramSettings").apply(db, cfg); // IDs de admins de Telegram y enlace del bot (panel + .env)
   await require("./admin/emailSettings").apply(db, cfg); // servidor SMTP y correos de admins (panel + .env)

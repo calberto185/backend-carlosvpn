@@ -3,6 +3,8 @@
 // la cabecera X-Requested-With: carlosvpn-portal y, si el navegador manda Origin, que sea el mismo sitio (anti-CSRF).
 const crypto = require("crypto");
 const express = require("express");
+const brandSvc = require("../admin/brand");
+const { assetHandler } = require("./brand");
 const QRCode = require("qrcode");
 const portal = require("../portal/service");
 const signup = require("../portal/signup");
@@ -77,11 +79,13 @@ function portalRouter({ db, cfg, fetchImpl }) {
   const startSession = (req, c, device_id) => portal.createSession(db, c, { ip: req.ip, ua: req.get("user-agent"), device_id });
 
   // Datos públicos para la pantalla de entrada (marca y enlaces del bot/soporte). Nada del cliente.
-  r.get("/api/portal/info", wrap(async (_req, res) => {
+  r.get("/api/portal/info", wrap(async (req, res) => {
     const eff = settings.effective(cfg, await settings.getGeneral(db));
-    res.json({ brand: settings.brandFor(eff.subTitle || cfg.brandName, "en") || cfg.brandName, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "",
+    const b = brandSvc.publicView(cfg, await brandSvc.get(db), normalize(req.query.lang) || normalize(String(req.get("accept-language") || "").slice(0, 2)) || "en", "/api/portal/brand");
+    res.json({ brand: b.name, slogan: b.slogan, logo_url: b.logo_url, favicon_url: b.favicon_url, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "",
       signup: { email: signup.enabled(cfg), telegram: !!cfg.botUrl } });
   }));
+  r.get("/api/portal/brand/assets/:kind", assetHandler(db));
   r.get("/api/portal/countries", wrap(async (_req, res) => {
     res.set("Cache-Control", "public, max-age=3600");
     res.json({ countries: (await db.collection("countries").find({}).toArray()).map((c) => ({ code: c.code, name: c.name, native: c.native || "" })).sort((a, b) => a.name.localeCompare(b.name)) });
@@ -217,7 +221,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
       password_set_at: c.portal.set_at,
       must_change: !!c.portal.must_change,
       devices: (c.portal.devices || []).map((d) => ({ id: d.id, label: d.label, created_at: d.created_at, last_used: d.last_used, current: d.id === req.portalSession.device_id })),
-      brand: st.subTitle || cfg.brandName, support_url: st.supportUrl || "", bot_url: cfg.botUrl || "",
+      brand: brandSvc.nameFor(cfg, normalize(c.lang) || cfg.defaultLocale), support_url: st.supportUrl || "", bot_url: cfg.botUrl || "",
       session: { idle_minutes: Math.round(portal.SESSION_IDLE_MS / 60e3) },
     });
   }));

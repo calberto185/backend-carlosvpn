@@ -83,7 +83,7 @@ function appLines(t, apps) {
 function accessMessage(cfg, sub, client, lang) {
   const l = langOf(cfg, sub, client, lang);
   const t = T[l] || T.en;
-  const brand = settings.brandFor(cfg.subTitle || cfg.brandName, l) || cfg.brandName || "VPN";
+  const brand = settings.brandFor(cfg.subTitle || cfg.brandName, l) || require("./brand").nameFor(cfg, l); // el nombre de la suscripción (Ajustes; por defecto, el de la Marca)
   const url = subUrl(cfg, sub);
   const lines = appLines(t, cfg.apps || settings.appsOf(null));
   const support = cfg.supportUrl ? fill(t.support, { url: cfg.supportUrl }) : "";

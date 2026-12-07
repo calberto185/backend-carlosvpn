@@ -1,6 +1,7 @@
 // Panel → Tienda: ajustes de la tienda pública (vpnshop). Permiso "settings/shop".
 const express = require("express");
 const shopSettings = require("../admin/shopSettings");
+const brandSvc = require("../admin/brand");
 const plansSvc = require("../admin/plans");
 const { makeGuard } = require("../auth/middleware");
 const { audit } = require("../lib/audit");
@@ -17,12 +18,17 @@ function shopAdminRouter({ db, cfg }) {
     throw e;
   };
   // Lo que edita la página Tienda, con los textos de fábrica (para mostrarlos de guía) y los planes.
+  // La marca (panel → Marca) solo para las vistas previas de esta página.
+  const brandInfo = async () => {
+    const b = await brandSvc.get(db);
+    return { name: cfg.brandName, name_ru: cfg.brandNameRu, slogan: b.slogan, description: b.description, meta: b.meta, logo_url: brandSvc.assetUrl(b, "logo"), og_url: brandSvc.assetUrl(b, "og") };
+  };
   const view = async () => {
     const s = await shopSettings.get(db, { fresh: true });
     const plans = (await plansSvc.listPlans(db)).map((p) => ({ id: p.id, names: p.names, active: !!p.active, visible: !!p.visible, main: !!p.main, sort: p.sort || 0, duration_days: p.duration_days, price: p.price, country_prices: (p.country_prices || []).length }));
     return { settings: s, defaults: shopSettings.DEFAULT_STRINGS, fonts: Object.keys(shopSettings.FONTS), radii: shopSettings.RADII, locales: LOCALES,
       assets: Object.fromEntries(Object.entries(shopSettings.ASSETS).map(([k, v]) => [k, { max_kb: Math.round(v.max / 1024), types: v.types, url: shopSettings.assetUrl(s, k) }])),
-      plans, shop_url: cfg.shopUrl };
+      plans, shop_url: cfg.shopUrl, brand: await brandInfo() };
   };
   r.get("/api/shop-admin", requirePerm("settings/shop", "view"), wrap(async (_req, res) => { res.json(await view()); }));
   r.put("/api/shop-admin", requirePerm("settings/shop", "update"), wrap(async (req, res) => {

@@ -34,7 +34,7 @@ async function botView(db, cfg) {
   let support_url = cfg.supportUrl || "";
   try { support_url = general.effective(cfg, await general.getGeneral(db)).supportUrl || support_url; } catch { /* el del .env */ }
   const greetings = [...new Set([...Object.values(GREETING), ...Object.values(s.greeting || {})])];
-  return { greetings, enabled: !!s.enabled, provider: s.provider, admins, support_url, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms`,
+  return { brand: { name: cfg.brandName || "", name_ru: cfg.brandNameRu || "" }, greetings, enabled: !!s.enabled, provider: s.provider, admins, support_url, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms`,
     cloud: { phone_number_id: s.cloud.phone_number_id, access_token: open(cfg, s.cloud.access_token), template_name: s.cloud.template_name, template_lang: s.cloud.template_lang, api_version: s.cloud.api_version || DEFAULT_API } };
 }
 // Para el webhook de Meta.
