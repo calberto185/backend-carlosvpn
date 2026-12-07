@@ -1,4 +1,4 @@
-// Pasarelas de pago automáticas: NOWPayments, CryptoBot, Cryptomus, Binance Pay y Mercado Pago. Crean la factura y verifican los webhooks.
+// Pasarelas de pago automáticas: NOWPayments, CryptoBot, Cryptomus, Binance Pay, Bybit Pay y Mercado Pago. Crean la factura y verifican los webhooks.
 // Regla de seguridad: sin firma válida NO se confirma nada (el sistema anterior aceptaba pagos sin firma si faltaba la clave).
 const crypto = require("crypto");
 
@@ -134,6 +134,52 @@ async function binanceStatus(cfg, fetchImpl, payment) {
   return { paid: d.status === "PAID" && d.merchantTradeNo === binanceTradeNo(payment.id), ok_amount: String(d.currency || "") === (cfg.binancepay.currency || "USDT") && Number(d.orderAmount) + 0.005 >= payment.amount, ref: d.transactionId || d.prepayId || null, raw_status: d.status };
 }
 
+// ---- Bybit Pay (QR / enlace de pago en la app de Bybit) ----
+// Firma: HEX(HMAC-SHA256(timestamp + apiKey + recvWindow + cuerpo JSON | query sin codificar, secret)).
+// Bybit solo acepta llamadas desde las IP que el comercio puso en su lista blanca (Merchant Portal → API).
+const BYBIT_RECV = "5000";
+const bybitHost = (cfg) => (cfg.bybitpay.mode === "test" ? "https://api2-testnet.bybit.com" : "https://api2.bybit.com");
+function bybitSign(secret, ts, apiKey, recv, payload) { return crypto.createHmac("sha256", secret).update(`${ts}${apiKey}${recv}${payload}`).digest("hex"); }
+async function bybitCall(cfg, fetchImpl, path, { body, query } = {}) {
+  const b = cfg.bybitpay, ts = String(Date.now());
+  const payload = body ? JSON.stringify(body) : Object.entries(query || {}).map(([k, v]) => `${k}=${v}`).join("&");
+  let json;
+  try {
+    json = await call(fetchImpl, cfg, `${bybitHost(cfg)}${path}${body ? "" : `?${payload}`}`, {
+      method: body ? "POST" : "GET", body: body ? payload : undefined,
+      headers: { "content-type": "application/json", "X-BAPI-API-KEY": b.apiKey, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": BYBIT_RECV, "X-BAPI-SIGN": bybitSign(b.secret, ts, b.apiKey, BYBIT_RECV, payload) },
+    });
+  } catch (e) {
+    if (/ 403$/.test(e.message)) throw gerr("Bybit Pay rechazó la llamada (403): agrega la IP del servidor a la lista blanca de tu API key en el Merchant Portal");
+    throw e;
+  }
+  if (!json || ![100000, 0].includes(Number(json.retCode)) || !json.result) throw gerr(`Bybit Pay: ${(json && (json.retMsg || json.retCode)) || "respuesta inválida"}`.slice(0, 200));
+  return json.result;
+}
+const bybitTradeNo = (id) => String(id).replace(/-/g, "").slice(0, 32);
+async function createBybitInvoice({ cfg, fetchImpl, payment, description, client = {} }) {
+  const back = `${cfg.portalUrl || cfg.publicBaseUrl}/pedido/${payment.id}`;
+  const name = String(description || "VPN").slice(0, 100);
+  const ip = /^[0-9a-f.:]{3,45}$/i.test(String(client.ip || "")) ? String(client.ip).replace(/^::ffff:/, "") : "";
+  const r = await bybitCall(cfg, fetchImpl, "/v5/bybitpay/create_pay", { body: {
+    merchantId: cfg.bybitpay.merchantId, paymentType: "E_COMMERCE", merchantTradeNo: bybitTradeNo(payment.id),
+    goods: [{ shoppingName: String(cfg.brandName || "VPN").slice(0, 60), mccCode: "4816", goodsName: name, goodsDetail: name }],
+    orderAmount: Number(payment.amount).toFixed(2), currency: cfg.bybitpay.currency || "USDT", currencyType: "crypto",
+    successUrl: back, failedUrl: back, webhookUrl: `${cfg.publicBaseUrl}/api/webhooks/bybitpay`,
+    orderExpireTime: Math.floor(Date.now() / 1000) + 3500, // Bybit admite como máximo 1 hora
+    env: { terminalType: ip ? "WEB" : "OTHERS", ip: ip || "127.0.0.1", device: String(client.ua || "telegram").slice(0, 120), browserVersion: String(client.ua || "").slice(0, 120) },
+  } });
+  if (!r.checkoutLink) throw gerr("Bybit Pay no devolvió el enlace de pago");
+  return { provider: "bybitpay", ref: bybitTradeNo(payment.id), url: String(r.checkoutLink) };
+}
+async function bybitStatus(cfg, fetchImpl, payment) {
+  const r = await bybitCall(cfg, fetchImpl, "/v5/bybitpay/pay_result", { query: { merchantId: cfg.bybitpay.merchantId, paymentType: "E_COMMERCE", merchantTradeNo: bybitTradeNo(payment.id) } });
+  const o = r.order || {};
+  return { paid: o.status === "PAY_SUCCESS" && String(o.merchantTradeNo) === bybitTradeNo(payment.id),
+    ok_amount: String(o.currency || "").toUpperCase() === (cfg.bybitpay.currency || "USDT") && Number(o.amount) + 0.005 >= payment.amount,
+    ref: o.payId ? String(o.payId) : null, raw_status: o.status || "none" };
+}
+
 // ---- Mercado Pago (Checkout Pro) ----
 async function mpCall(cfg, fetchImpl, path, { method = "GET", body } = {}) {
   return call(fetchImpl, cfg, `https://api.mercadopago.com${path}`, { method, headers: { authorization: `Bearer ${cfg.mercadopago.accessToken}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -163,18 +209,20 @@ async function mercadoPagoLookup(cfg, fetchImpl, mpPaymentId) { return mpCall(cf
 async function gatewayStatus(cfg, fetchImpl, payment, extra) {
   if (payment.method_type === "cryptomus") return cryptomusStatus(cfg, fetchImpl, payment);
   if (payment.method_type === "binancepay") return binanceStatus(cfg, fetchImpl, payment);
+  if (payment.method_type === "bybitpay") return bybitStatus(cfg, fetchImpl, payment);
   if (payment.method_type === "mercadopago") return mercadoPagoStatus(cfg, fetchImpl, payment, extra);
   return null;
 }
 
-async function createInvoice(cfg, fetchImpl, type, payment, description) {
-  const args = { cfg, fetchImpl, payment, description };
+async function createInvoice(cfg, fetchImpl, type, payment, description, client = {}) {
+  const args = { cfg, fetchImpl, payment, description, client };
   if (type === "nowpayments") return createNowPaymentsInvoice(args);
   if (type === "cryptobot") return createCryptoBotInvoice(args);
   if (type === "cryptomus") return createCryptomusInvoice(args);
   if (type === "binancepay") return createBinanceInvoice(args);
+  if (type === "bybitpay") return createBybitInvoice(args);
   if (type === "mercadopago") return createMercadoPagoInvoice(args);
   throw gerr(`pasarela desconocida: ${type}`, 400);
 }
 
-module.exports = { gatewayStatus, mercadoPagoLookup, cryptomusSign, binanceSign, binanceTradeNo, createInvoice, verifyNowPayments, nowpaymentsSignature, verifyCryptoBot, cryptobotSignature, sortDeep };
+module.exports = { gatewayStatus, mercadoPagoLookup, cryptomusSign, binanceSign, binanceTradeNo, bybitSign, bybitTradeNo, createInvoice, verifyNowPayments, nowpaymentsSignature, verifyCryptoBot, cryptobotSignature, sortDeep };

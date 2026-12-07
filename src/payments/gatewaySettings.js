@@ -8,6 +8,7 @@ const ID = "gateways";
 const PROVIDERS = {
   cryptomus: { plain: ["merchant"], secret: ["api_key"] },
   binancepay: { plain: ["api_key", "currency"], secret: ["secret"] },
+  bybitpay: { plain: ["merchant_id", "api_key", "currency", "mode"], secret: ["secret"] },
   mercadopago: { plain: ["currency"], secret: ["access_token"] },
   nowpayments: { plain: [], secret: ["api_key", "ipn_secret"] },
   cryptobot: { plain: [], secret: ["token"] },
@@ -20,6 +21,7 @@ function applyTo(cfg, s) {
   const env = cfg._envGateways, g = (p) => s[p] || {};
   cfg.cryptomus = { merchant: g("cryptomus").merchant || "", apiKey: open(cfg, g("cryptomus").api_key) };
   cfg.binancepay = { apiKey: g("binancepay").api_key || "", secret: open(cfg, g("binancepay").secret), currency: g("binancepay").currency || "USDT" };
+  cfg.bybitpay = { merchantId: g("bybitpay").merchant_id || "", apiKey: g("bybitpay").api_key || "", secret: open(cfg, g("bybitpay").secret), currency: g("bybitpay").currency || "USDT", mode: g("bybitpay").mode === "test" ? "test" : "live" };
   cfg.mercadopago = { accessToken: open(cfg, g("mercadopago").access_token), currency: g("mercadopago").currency || "PEN" };
   cfg.nowpayments = { apiKey: open(cfg, g("nowpayments").api_key) || env.nowpayments.apiKey || "", ipnSecret: open(cfg, g("nowpayments").ipn_secret) || env.nowpayments.ipnSecret || "" };
   cfg.cryptobot = { token: open(cfg, g("cryptobot").token) || env.cryptobot.token || "" };
@@ -39,7 +41,7 @@ async function adminView(db, cfg) {
   out.nowpayments.from_env = !!(env.nowpayments && env.nowpayments.apiKey) && !(s.nowpayments && s.nowpayments.api_key);
   out.cryptobot.from_env = !!(env.cryptobot && env.cryptobot.token) && !(s.cryptobot && s.cryptobot.token);
   out.ready = { cryptomus: !!(cfg.cryptomus && cfg.cryptomus.merchant && cfg.cryptomus.apiKey), binancepay: !!(cfg.binancepay && cfg.binancepay.apiKey && cfg.binancepay.secret),
-    mercadopago: !!(cfg.mercadopago && cfg.mercadopago.accessToken), nowpayments: !!(cfg.nowpayments && cfg.nowpayments.apiKey && cfg.nowpayments.ipnSecret), cryptobot: !!(cfg.cryptobot && cfg.cryptobot.token) };
+    bybitpay: !!(cfg.bybitpay && cfg.bybitpay.merchantId && cfg.bybitpay.apiKey && cfg.bybitpay.secret), mercadopago: !!(cfg.mercadopago && cfg.mercadopago.accessToken), nowpayments: !!(cfg.nowpayments && cfg.nowpayments.apiKey && cfg.nowpayments.ipnSecret), cryptobot: !!(cfg.cryptobot && cfg.cryptobot.token) };
   return out;
 }
 
@@ -54,6 +56,8 @@ async function save(db, cfg, provider, b = {}) {
       if (v.length > 200) throw err(`${k}: demasiado largo`);
       if (k === "currency" && v && !/^[A-Z]{3,5}$/.test(v.toUpperCase())) throw err("Moneda inválida (ej. PEN, USDT)");
       if (k === "merchant" && v && !/^[0-9a-f-]{20,60}$/i.test(v)) throw err("Merchant ID de Cryptomus inválido (es un UUID)");
+      if (k === "merchant_id" && v && !/^\d{4,20}$/.test(v)) throw err("Merchant ID de Bybit inválido (es tu UID numérico de comercio)");
+      if (k === "mode" && v && !["live", "test"].includes(v)) throw err("Modo inválido (live o test)");
       cur[k] = k === "currency" ? v.toUpperCase() : v;
     }
     for (const k of f.secret) if (b[k]) { const v = String(b[k]).trim(); if (v.length < 8 || v.length > 500) throw err(`${k}: clave inválida`); cur[k] = encrypt(v, cfg.encryptionKey); }

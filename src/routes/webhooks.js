@@ -77,7 +77,7 @@ function webhooksRouter({ db, cfg, fetchImpl }) {
     res.json({ ok: true });
   }));
 
-  // --- Cryptomus, Binance Pay y Mercado Pago ---
+  // --- Cryptomus, Binance Pay, Bybit Pay y Mercado Pago ---
   // No se confía en el contenido del aviso: solo dice qué orden mirar. El estado real se consulta a la pasarela con
   // nuestras claves (así un aviso falso no puede confirmar nada) y se confirma si está pagada por el importe correcto.
   const viaQuery = async (req, p, provider, extra) => {
@@ -104,6 +104,21 @@ function webhooksRouter({ db, cfg, fetchImpl }) {
     const out = await viaQuery(req, p, "binancepay");
     if (out.error) return res.status(502).json({ returnCode: "FAIL", returnMessage: "retry" }); // Binance reintenta
     res.json({ returnCode: "SUCCESS", returnMessage: null });
+  }));
+  // Bybit Pay: el aviso trae merchantTradeNo; se responde "success" en texto plano (si no, Bybit reintenta).
+  const findKey = (o, k, depth = 0) => {
+    if (!o || typeof o !== "object" || depth > 3) return "";
+    if (o[k] !== undefined && o[k] !== null && typeof o[k] !== "object") return String(o[k]);
+    for (const v of Object.values(o)) { const x = findKey(typeof v === "string" && v.startsWith("{") ? parse(Buffer.from(v)) : v, k, depth + 1); if (x) return x; }
+    return "";
+  };
+  r.post("/api/webhooks/bybitpay", raw, wrap(async (req, res) => {
+    if (!(cfg.bybitpay && cfg.bybitpay.secret)) return res.status(503).type("text/plain").send("not_configured");
+    const tn = findKey(parse(req.body) || {}, "merchantTradeNo").slice(0, 64);
+    const p = tn ? await payments.getByGatewayRef(db, tn) : null;
+    const out = await viaQuery(req, p, "bybitpay");
+    if (out.error) return res.status(502).type("text/plain").send("retry");
+    res.type("text/plain").send("success");
   }));
   r.post("/api/webhooks/mercadopago", raw, wrap(async (req, res) => {
     if (!(cfg.mercadopago && cfg.mercadopago.accessToken)) return res.status(503).json({ error: "not_configured" });
