@@ -95,12 +95,12 @@ test("métodos de pago: validación, permisos, y las pasarelas sin claves no se 
   assert.equal((await s.call("/api/payment-methods/banco-pe", { method: "PATCH", token: adm, body: { type: "cash" } })).status, 400, "el tipo no cambia");
   assert.equal((await s.call("/api/payment-methods/banco-pe", { method: "PATCH", token: adm, body: { details: { account: "" } } })).status, 400);
   const list = await (await s.call("/api/payment-methods", { token: adm })).json();
-  assert.deepEqual(list.gateways, { nowpayments: true, cryptobot: true, cryptomus: false, binancepay: false, mercadopago: false });
+  assert.deepEqual(list.gateways, { nowpayments: true, cryptobot: true, cryptomus: false, binancepay: false, bybitpay: false, mercadopago: false });
   // sin claves en el entorno, las pasarelas desaparecen del catálogo
   const bare = await boot(t, { serviceKey: SVC });
   const cat = await (await bare.bot("/api/bot/catalog?country=PE")).json();
   assert.deepEqual(cat.methods.map((m) => m.id).sort(), ["usdt", "yape"]);
-  assert.deepEqual((await (await bare.call("/api/payment-methods", { token: await bare.login("admin@test.com") })).json()).gateways, { nowpayments: false, cryptobot: false, cryptomus: false, binancepay: false, mercadopago: false });
+  assert.deepEqual((await (await bare.call("/api/payment-methods", { token: await bare.login("admin@test.com") })).json()).gateways, { nowpayments: false, cryptobot: false, cryptomus: false, binancepay: false, bybitpay: false, mercadopago: false });
   const r = await bare.order({ method_id: "np" });
   assert.equal(r.status, 400); assert.match((await r.json()).message, /no está configurado/);
   // borrar: bloqueado si ya tiene pagos

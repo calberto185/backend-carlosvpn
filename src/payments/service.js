@@ -66,7 +66,7 @@ async function localPrice(db, plan, country, cur) {
 const lastSync = new Map();
 async function syncGateway(db, cfg, p, { fetchImpl, force = false } = {}) {
   if (!p || !methods.isGateway(p.method_type) || !OPEN.includes(p.state)) return null;
-  if (!["cryptomus", "binancepay", "mercadopago"].includes(p.method_type) || !methods.gatewayReady(cfg, p.method_type)) return null;
+  if (!["cryptomus", "binancepay", "bybitpay", "mercadopago"].includes(p.method_type) || !methods.gatewayReady(cfg, p.method_type)) return null;
   const last = lastSync.get(p.id) || 0;
   if (!force && Date.now() - last < 20e3) return null;
   lastSync.set(p.id, Date.now()); if (lastSync.size > 5000) lastSync.clear();
@@ -152,7 +152,7 @@ async function createOrder(db, cfg, input, ctx = {}) {
     createdAt: now, updatedAt: now,
   };
   if (automatic) {
-    const inv = await gateways.createInvoice(cfg, fetchImpl, method.type, payment, `${pick(plan.names, lang)} · ${cfg.brandName}`);
+    const inv = await gateways.createInvoice(cfg, fetchImpl, method.type, payment, `${pick(plan.names, lang)} · ${cfg.brandName}`, { ip: ctx.ip, ua: ctx.ua });
     payment.gateway = { provider: inv.provider, ref: inv.ref, url: inv.url };
     payment.gateway_ref = inv.ref; // plano, para poder buscarlo desde el webhook
   }

@@ -315,7 +315,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const dup = (await payments.listPayments(db, { client_id: c.id, limit: 20 })).find((x) => ["pending", "verifying"].includes(x.state_effective) && x.plan_id === b.plan_id && x.method_id === b.method_id
       && (x.renew_mode || "new") === mode && (x.subscription_id || x.replaces_subscription_id || null) === (mode === "new" ? null : b.subscription_id || null) && Date.now() - new Date(x.createdAt).getTime() < 30 * 60e3);
     if (dup) return res.json({ order: await catalog.orderView(db, cfg, dup, langOfClient(req)), reused: true });
-    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: c.id, renew_mode: mode, subscription_id: mode === "new" ? undefined : b.subscription_id, lang: langOfClient(req), coupon: b.coupon }, { source: "web", fetchImpl });
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: c.id, renew_mode: mode, subscription_id: mode === "new" ? undefined : b.subscription_id, lang: langOfClient(req), coupon: b.coupon }, { source: "web", fetchImpl, ip: req.ip, ua: req.get("user-agent") || "" });
     await log(req, "payment_create", p.id, { plan: p.plan_id, method: p.method_id });
     res.status(201).json({ order: await catalog.orderView(db, cfg, p, langOfClient(req)) });
   }));

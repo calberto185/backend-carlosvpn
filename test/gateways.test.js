@@ -17,6 +17,7 @@ const fin = require("../src/finance");
 const SVC = "s".repeat(40), PW = "una-clave-larga-123", KEY = "ab".repeat(32);
 const CM = { merchant: "8b03432e-385b-4670-8d06-064591096795", apiKey: "cryptomus-api-key-123" };
 const BP = { apiKey: "binance-cert-sn", secret: "binance-secret-key-123" };
+const BY = { merchant_id: "305142568", api_key: "bybit-api-key", secret: "bybit-secret-key-123" };
 const MP = { token: "APP_USR-1234567890-mercadopago" };
 
 async function boot(t) {
@@ -28,9 +29,9 @@ async function boot(t) {
   await ops.addPanel(db, { id: "rw1", sub_url: "https://sub.test" });
   await remna.setPanelCredentials(db, cfg, "rw1", { api_url: stub.url, api_token: TOKEN });
   await plans.createPlan(db, { id: "mensual", names: { es: "Mensual" }, price: { amount: 5, currency: "USD" }, duration_days: 30, traffic: { mode: "unlimited" }, hwid_limit: 3, panel_ids: ["rw1"], active: true, visible: true, country_prices: [{ country: "RU", amount: 450, currency: "RUB" }] });
-  for (const [id, type] of [["cm", "cryptomus"], ["bp", "binancepay"], ["mp", "mercadopago"]]) await methods.createMethod(db, { id, type, names: { es: id }, active: true });
+  for (const [id, type] of [["cm", "cryptomus"], ["bp", "binancepay"], ["by", "bybitpay"], ["mp", "mercadopago"]]) await methods.createMethod(db, { id, type, names: { es: id }, active: true });
   // Pasarelas falsas: guardan lo que reciben y responden con el estado que diga `state`.
-  const calls = [], state = { cm: "check", bp: "INITIAL", mp: "pending", mpAmount: null };
+  const calls = [], state = { cm: "check", bp: "INITIAL", by: "INIT", byAmount: null, mp: "pending", mpAmount: null };
   const fetchImpl = async (url, init = {}) => {
     const u = String(url), body = init.body ? JSON.parse(init.body) : null, J = (x, s = 200) => new Response(JSON.stringify(x), { status: s });
     if (u.startsWith("https://api.cryptomus.com/")) {
@@ -42,6 +43,12 @@ async function boot(t) {
       calls.push({ p: "bp", u, body, headers: init.headers });
       if (u.endsWith("/v3/order")) return J({ status: "SUCCESS", code: "000000", data: { prepayId: "777", checkoutUrl: "https://pay.binance.com/checkout/777" } });
       if (u.endsWith("/order/query")) return J({ status: "SUCCESS", code: "000000", data: { merchantTradeNo: body.merchantTradeNo, orderAmount: "5.00", currency: "USDT", status: state.bp, transactionId: "tx9" } });
+    }
+    if (u.startsWith("https://api2.bybit.com/")) {
+      calls.push({ p: "by", u, body, headers: init.headers });
+      if (u.endsWith("/v5/bybitpay/create_pay")) return J({ retCode: 100000, retMsg: "success", result: { payId: "PAY1", checkoutLink: "https://pay.bybit.com/checkout/PAY1", qrContent: "x", order: { status: "INIT" } } });
+      if (u.includes("/v5/bybitpay/pay_result?")) { const tn = new URL(u).searchParams.get("merchantTradeNo");
+        return J({ retCode: 100000, retMsg: "success", result: { order: { merchantTradeNo: tn, payId: "PAY1", status: state.by, amount: state.byAmount ?? "5.00", currency: "USDT" } } }); }
     }
     if (u.startsWith("https://api.mercadopago.com/")) {
       calls.push({ p: "mp", u, body, headers: init.headers });
@@ -105,6 +112,35 @@ test("Binance Pay: orden firmada (HMAC-SHA512), aviso → consulta → confirmac
   const r = await s.call("/api/webhooks/binancepay", { method: "POST", body: { bizType: "PAY", bizStatus: "PAY_SUCCESS", data: JSON.stringify({ merchantTradeNo: c.body.merchantTradeNo }) } });
   assert.deepEqual(await r.json(), { returnCode: "SUCCESS", returnMessage: null });
   assert.equal((await s.db.collection("payments").findOne({ id: o.order.id })).state, "paid");
+});
+
+test("Bybit Pay: orden firmada (HMAC-SHA256), aviso → consulta → confirmación y respuesta «success»", async (t) => {
+  const s = await boot(t);
+  assert.equal((await s.call("/api/gateways/bybitpay", { method: "PUT", token: s.adm, body: { ...BY, merchant_id: "abc" } })).status, 400, "merchant ID numérico");
+  const v = await (await s.call("/api/gateways/bybitpay", { method: "PUT", token: s.adm, body: BY })).json();
+  assert.equal(v.ready.bybitpay, true); assert.equal(v.bybitpay.merchant_id, BY.merchant_id); assert.equal(v.bybitpay.has_secret, true);
+  assert.ok(!JSON.stringify(v).includes(BY.secret));
+  const o = await s.order("by");
+  assert.equal(o.status, 201); assert.equal(o.order.payment_url, "https://pay.bybit.com/checkout/PAY1"); assert.equal(o.order.amount, 5);
+  const c = s.calls.find((x) => x.u.endsWith("/create_pay")), h = c.headers;
+  assert.equal(h["X-BAPI-SIGN"], gw.bybitSign(BY.secret, h["X-BAPI-TIMESTAMP"], BY.api_key, h["X-BAPI-RECV-WINDOW"], JSON.stringify(c.body)));
+  assert.equal(c.body.merchantId, BY.merchant_id); assert.equal(c.body.orderAmount, "5.00"); assert.equal(c.body.currency, "USDT"); assert.equal(c.body.currencyType, "crypto");
+  assert.equal(c.body.webhookUrl, "https://vpn.carlosvm.me/api/webhooks/bybitpay"); assert.match(c.body.merchantTradeNo, /^[a-f0-9]{32}$/);
+  // Aviso antes de pagar: la consulta dice INIT → no se confirma.
+  let r = await s.call("/api/webhooks/bybitpay", { method: "POST", body: { status: "PAY_SUCCESS", merchantTradeNo: c.body.merchantTradeNo } });
+  assert.equal(await r.text(), "success");
+  assert.equal((await s.db.collection("payments").findOne({ id: o.order.id })).state, "pending");
+  const q = s.calls.find((x) => x.u.includes("/pay_result?"));
+  assert.equal(q.headers["X-BAPI-SIGN"], gw.bybitSign(BY.secret, q.headers["X-BAPI-TIMESTAMP"], BY.api_key, "5000", new URL(q.u).search.slice(1)));
+  // Pagado por menos: no se confirma.
+  s.state.by = "PAY_SUCCESS"; s.state.byAmount = "1.00";
+  await s.call("/api/webhooks/bybitpay", { method: "POST", body: { data: { order: { merchantTradeNo: c.body.merchantTradeNo } } } });
+  assert.equal((await s.db.collection("payments").findOne({ id: o.order.id })).state, "pending");
+  s.state.byAmount = null;
+  r = await s.call("/api/webhooks/bybitpay", { method: "POST", body: { merchantTradeNo: c.body.merchantTradeNo } });
+  assert.equal(await r.text(), "success");
+  const p = await s.db.collection("payments").findOne({ id: o.order.id });
+  assert.equal(p.state, "paid"); assert.equal(p.confirmed_via, "bybitpay"); assert.equal(p.gateway_ref, "PAY1");
 });
 
 test("Mercado Pago: precio en PEN con el tipo de cambio de Finanzas, webhook de pago aprobado y control del importe", async (t) => {
