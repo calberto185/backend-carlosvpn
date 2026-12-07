@@ -4,6 +4,7 @@
 // - enabled: false → deshabilitada: no aparece en ningún lado (se guarda para reactivarla).
 // - hidden: true → oculta: no sale en la lista pública, pero se abre con su enlace directo (…/apps?app=<id>), p. ej. una app en pruebas.
 // deeplink = enlace para importar la suscripción con un clic: {url} = enlace tal cual, {url_enc} = codificado.
+// guide = tutorial por idioma (un paso por línea); video_url = video opcional (YouTube…). Los de fábrica: data/app-guides.json.
 const crypto = require("crypto");
 const { LOCALES } = require("../i18n");
 const { sniff } = require("./brand");
@@ -16,6 +17,7 @@ const DEEPLINK = /^[a-z][a-z0-9+.-]{1,30}:\/\/[^\s<>"']{0,300}$/i;
 const ICON = { max: 200 * 1024, types: ["png", "jpg", "webp"] };
 const MIME = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
 const col = (db) => db.collection("apps");
+const GUIDES = require("../data/app-guides.json");
 
 // Apps por defecto (enlaces oficiales; fuente: docs.rw/clients y las webs de cada app, diciembre de 2026). El admin las edita.
 const L = (platform, url, label = "", recommended = false) => ({ platform, url, label, recommended });
@@ -65,8 +67,21 @@ async function seed(db) {
   const s = db.collection("settings");
   if (await s.findOne({ id: "apps_seeded" })) return 0;
   let n = 0;
-  for (const a of DEFAULTS) if (!(await col(db).findOne({ id: a.id }))) { await col(db).insertOne({ ...a, icon: null, createdAt: new Date(), updatedAt: new Date() }); n++; }
+  for (const a of DEFAULTS) if (!(await col(db).findOne({ id: a.id }))) { await col(db).insertOne({ ...a, guide: GUIDES[a.id] || {}, video_url: "", icon: null, createdAt: new Date(), updatedAt: new Date() }); n++; }
   await s.insertOne({ id: "apps_seeded", at: new Date() });
+  await s.insertOne({ id: "apps_guides_seeded", at: new Date() });
+  return n;
+}
+// Una sola vez: las apps de fábrica que ya estaban cargadas sin tutorial reciben el suyo (las editadas a mano no se tocan).
+async function seedGuides(db) {
+  const s = db.collection("settings");
+  if (await s.findOne({ id: "apps_guides_seeded" })) return 0;
+  let n = 0;
+  for (const a of await col(db).find({}).toArray()) {
+    const g = a.guide && Object.keys(a.guide).length ? null : GUIDES[a.id];
+    if (g) { await col(db).updateOne({ id: a.id }, { $set: { guide: g, updatedAt: new Date() } }); n++; }
+  }
+  await s.insertOne({ id: "apps_guides_seeded", at: new Date() });
   return n;
 }
 
@@ -78,6 +93,20 @@ function clean(b, { partial = false } = {}) {
   if (!partial || b.description !== undefined) {
     out.description = {};
     for (const [l, v] of Object.entries(b.description || {})) { if (!LOCALES.includes(l)) throw err(`Idioma desconocido "${l}"`); const s = str(v, 300, `Descripción (${l})`); if (s) out.description[l] = s; }
+  }
+  if (!partial || b.guide !== undefined) {
+    out.guide = {};
+    for (const [l, v] of Object.entries(b.guide || {})) {
+      if (!LOCALES.includes(l)) throw err(`Idioma desconocido "${l}"`);
+      const s = String(v == null ? "" : v).replace(/\r\n?/g, "\n").split("\n").map((x) => x.trim()).filter(Boolean).join("\n");
+      if (s.length > 3000) throw err(`Tutorial (${l}): máximo 3000 caracteres`);
+      if (s.split("\n").length > 15) throw err(`Tutorial (${l}): máximo 15 pasos`);
+      if (s) out.guide[l] = s;
+    }
+  }
+  if (!partial || b.video_url !== undefined) {
+    out.video_url = str(b.video_url, 300, "Video");
+    if (out.video_url && !HTTPS.test(out.video_url)) throw err("Video: debe ser un enlace https://");
   }
   if (!partial || b.links !== undefined) {
     if (!Array.isArray(b.links) || b.links.length > 30) throw err("Enlaces: lista de hasta 30");
@@ -152,7 +181,8 @@ async function publicList(db, lang, { only } = {}) {
     .sort((a, b) => (a.sort || 0) - (b.sort || 0) || a.name.localeCompare(b.name))
     .filter((a) => (a.links || []).length)
     .map((a) => ({ id: a.id, name: a.name, emoji: a.emoji || "", description: (a.description || {})[lang] || (a.description || {}).en || (a.description || {}).es || "",
+      guide: String((a.guide || {})[lang] || (a.guide || {}).en || (a.guide || {}).es || "").split("\n").filter(Boolean), video_url: a.video_url || "",
       links: a.links, deeplink: a.deeplink || "", icon_url: a.icon ? `/api/portal/apps/${a.id}/icon?v=${a.icon.v}` : null }));
 }
 
-module.exports = { seed, list, create, update, remove, putIcon, delIcon, getIcon, publicList, PLATFORMS, DEFAULTS, ICON };
+module.exports = { seed, seedGuides, list, create, update, remove, putIcon, delIcon, getIcon, publicList, PLATFORMS, DEFAULTS, ICON };

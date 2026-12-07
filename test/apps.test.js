@@ -36,6 +36,9 @@ test("apps: las de fábrica, lista pública (activas y no ocultas), agregar/edit
   assert.deepEqual(pub.apps.map((a) => a.id).slice(0, 2), ["happ", "flclashx"]);
   assert.ok(!pub.apps.some((a) => a.id === "hiddify"), "deshabilitada: no sale");
   const happ = pub.apps[0];
+  assert.ok(happ.guide.length >= 3 && /Happ/.test(happ.guide[0]), "con su tutorial (un paso por línea)");
+  assert.equal((await s.call("/api/portal/apps?lang=zh")).json.apps[0].guide[0], (await s.call("/api/portal/apps?lang=en")).json.apps[0].guide[0], "sin traducción: el inglés");
+  assert.equal(await apps.seedGuides(s.db), 0, "los tutoriales de fábrica se cargan una vez");
   assert.equal(happ.deeplink, "happ://add/{url}"); assert.ok(happ.links.some((l) => l.platform === "ios" && l.recommended)); assert.match(happ.description, /sencilla/);
 
   // Permisos: soporte no gestiona apps
@@ -44,13 +47,16 @@ test("apps: las de fábrica, lista pública (activas y no ocultas), agregar/edit
   assert.equal((await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mala", links: [{ platform: "ios", url: "http://inseguro.com" }] } })).status, 400);
   assert.equal((await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mala", links: [], deeplink: "javascript://alert(1){url}" } })).status, 400);
   assert.equal((await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mala", links: [{ platform: "ps5", url: "https://x.com" }] } })).status, 400);
+  assert.equal((await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mala", links: [], video_url: "javascript:alert(1)" } })).status, 400);
   // Agregar una nueva
   const nueva = await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mi App Ñandú", emoji: "🚀", description: { es: "La nuestra", ru: "Наша" },
-    links: [{ platform: "android", url: "https://example.com/app.apk", label: "APK", recommended: true }, { platform: "appletv", url: "https://apps.apple.com/app/id1" }], deeplink: "miapp://import?u={url_enc}", sort: 0 } });
+    links: [{ platform: "android", url: "https://example.com/app.apk", label: "APK", recommended: true }, { platform: "appletv", url: "https://apps.apple.com/app/id1" }], deeplink: "miapp://import?u={url_enc}", sort: 0,
+    guide: { es: "Instálala\r\n\n  Pega el enlace  \nConecta" }, video_url: "https://youtu.be/abc" } });
   assert.equal(nueva.status, 201, JSON.stringify(nueva.json)); assert.equal(nueva.json.id, "mi-app-nandu");
   assert.equal((await s.call("/api/apps-admin", { method: "POST", token: s.adm, body: { name: "Mi App Ñandú", links: [] } })).status, 400, "nombre repetido");
   pub = (await s.call("/api/portal/apps?lang=ru")).json;
   assert.equal(pub.apps[0].id, "mi-app-nandu", "orden 0: primera"); assert.equal(pub.apps[0].description, "Наша");
+  assert.deepEqual(pub.apps[0].guide, ["Instálala", "Pega el enlace", "Conecta"], "pasos limpios; sin ruso usa el español"); assert.equal(pub.apps[0].video_url, "https://youtu.be/abc");
   // Ícono
   assert.equal((await s.call("/api/apps-admin/mi-app-nandu/icon", { method: "POST", token: s.adm, raw: Buffer.from("<svg/>") })).status, 400);
   const ic = await s.call("/api/apps-admin/mi-app-nandu/icon", { method: "POST", token: s.adm, raw: PNG });
