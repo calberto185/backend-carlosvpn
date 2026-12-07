@@ -41,6 +41,14 @@ function portalAdminRouter({ db, cfg }) {
     await audit(db, req, "portal_admin_unlock", req.params.id);
     res.json({ ok: true });
   }));
+  // El cliente perdió el teléfono y sus códigos de recuperación: se le quita la verificación en dos pasos.
+  r.delete("/api/clients/:id/portal/mfa", requirePerm("clients", "update"), wrap(async (req, res) => {
+    const c = await db.collection("clients").findOne({ id: req.params.id });
+    if (!c) return res.status(404).json({ error: "No existe ese cliente" });
+    await require("../auth/mfa").disable(db, "client", c);
+    await audit(db, req, "portal_admin_mfa_reset", c.id);
+    res.json({ ok: true });
+  }));
   r.delete("/api/clients/:id/portal", requirePerm("clients", "update"), wrap(async (req, res) => {
     try { await pa.disable(db, cfg, req.params.id); } catch (e) { return fail(res, e); }
     await audit(db, req, "portal_admin_disable", req.params.id);

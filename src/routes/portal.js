@@ -4,6 +4,8 @@
 const crypto = require("crypto");
 const express = require("express");
 const brandSvc = require("../admin/brand");
+const mfa = require("../auth/mfa");
+const { verifyPassword } = require("../lib/password");
 const { assetHandler } = require("./brand");
 const QRCode = require("qrcode");
 const portal = require("../portal/service");
@@ -162,6 +164,11 @@ function portalRouter({ db, cfg, fetchImpl }) {
       if (e.code === "INVALID") { await log(req, "portal_login_failed", e.client ? e.client.id : key); return res.status(401).json({ error: "invalid_credentials" }); }
       throw e;
     }
+    // Verificación en dos pasos (Google Authenticator): se pide el código de la app en cada inicio de sesión.
+    if (mfa.isEnabled("client", c)) {
+      const tk = await mfa.createTicket(db, "client", c.id);
+      return res.json({ mfa: true, ticket: tk.ticket, ttl_s: tk.ttl_s });
+    }
     const dev = portal.trustedDevice(c, readCookie(req, DEVICE));
     if (dev) {
       const s = await startSession(req, c, dev.id);
@@ -181,6 +188,29 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const ch = await portal.createChallenge(db, cfg, c, { ip: req.ip, ua: req.get("user-agent") });
     const sent_to = ch.channel === "email" ? maskEmail(c.email) : c.telegram_username ? `@${mask(c.telegram_username)}` : "Telegram";
     res.json({ challenge: ch.id, channel: ch.channel, sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
+  }));
+  r.post("/api/portal/login/mfa", wrap(async (req, res) => {
+    if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
+    const b = req.body || {};
+    let out;
+    try { out = await mfa.useTicket(db, cfg, "client", b.ticket, b.code); }
+    catch (e) {
+      if (e.code === "BAD_CODE") return res.status(401).json({ error: "bad_code", left: e.left });
+      if (e.code === "TICKET_EXPIRED") return res.status(410).json({ error: "ticket_expired" });
+      throw e;
+    }
+    const c = out.doc;
+    if (!c || !c.portal || c.state === "bloqueado") return res.status(410).json({ error: "ticket_expired" });
+    const ua = req.get("user-agent");
+    const cookies = [];
+    let dev = portal.trustedDevice(c, readCookie(req, DEVICE));
+    if (dev) await portal.setPortal(db, c, { devices: c.portal.devices.map((d) => (d.id === dev.id ? { ...d, last_used: new Date() } : d)) });
+    else { const t = await portal.trustDevice(db, c, { ua }); dev = { id: t.device_id }; cookies.push(cookie(DEVICE, t.device, Math.round(portal.DEVICE_TTL_MS / 1000))); }
+    const s = await startSession(req, c, dev.id);
+    await log(req, "portal_login", c.id, { device: portal.deviceLabel(ua), second_factor: out.method === "recovery" ? "mfa_recovery" : "mfa" });
+    await adminNotify.enqueuePortalNotice(db, cfg, c, "portal_login", { device: portal.deviceLabel(ua) });
+    res.set("Set-Cookie", [cookie(SESSION, s.token, s.max_age), ...cookies]);
+    res.json({ ok: true });
   }));
   r.post("/api/portal/verify", wrap(async (req, res) => {
     if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
@@ -223,6 +253,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
       devices: (c.portal.devices || []).map((d) => ({ id: d.id, label: d.label, created_at: d.created_at, last_used: d.last_used, current: d.id === req.portalSession.device_id })),
       brand: brandSvc.nameFor(cfg, normalize(c.lang) || cfg.defaultLocale), support_url: st.supportUrl || "", bot_url: cfg.botUrl || "",
       session: { idle_minutes: Math.round(portal.SESSION_IDLE_MS / 60e3) },
+      mfa: { enabled: mfa.isEnabled("client", c), recovery_left: mfa.recoveryLeft("client", c) },
     });
   }));
   r.patch("/api/portal/me", auth, wrap(async (req, res) => {
@@ -240,6 +271,45 @@ function portalRouter({ db, cfg, fetchImpl }) {
     await log(req, "portal_password_change", req.client.id);
     await adminNotify.enqueuePortalNotice(db, cfg, req.client, "portal_password", { device: portal.deviceLabel(req.get("user-agent")) });
     res.json({ ok: true });
+  }));
+  // ---- Verificación en dos pasos (Google Authenticator) ----
+  const fresh = (req) => db.collection("clients").findOne({ id: req.client.id });
+  r.post("/api/portal/mfa/setup", auth, wrap(async (req, res) => {
+    const c = await fresh(req);
+    const account = c.email || (c.telegram_username ? `@${c.telegram_username}` : c.name || c.id.slice(0, 8));
+    try { res.json(await mfa.setupStart(db, cfg, "client", c, { account, issuer: cfg.brandName || "VPN" })); }
+    catch (e) { if (e.code === "MFA_ACTIVE") return res.status(409).json({ error: "mfa_active" }); throw e; }
+  }));
+  r.post("/api/portal/mfa/enable", auth, wrap(async (req, res) => {
+    if (!loginAllow(`mfa:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    let out;
+    try { out = await mfa.setupConfirm(db, cfg, "client", await fresh(req), (req.body || {}).code); }
+    catch (e) { if (["BAD_CODE", "MFA_EXPIRED", "MFA_ACTIVE"].includes(e.code)) return res.status(400).json({ error: e.code.toLowerCase() }); throw e; }
+    await log(req, "portal_mfa_enable", req.client.id);
+    res.set("Cache-Control", "no-store");
+    res.json(out);
+  }));
+  // Desactivar o renovar códigos: contraseña + código de la app (o uno de recuperación).
+  const confirmBoth = async (req, res) => {
+    if (!loginAllow(`mfa:${req.client.id}`)) { res.status(429).json({ error: "rate_limited" }); return null; }
+    const b = req.body || {}, c = await fresh(req);
+    // 400 (no 401): la sesión sigue abierta; 401 haría volver a la pantalla de entrada.
+    if (!(await verifyPassword(String(b.password || ""), c.portal && c.portal.password_hash))) { res.status(400).json({ error: "invalid_password" }); return null; }
+    if (!(await mfa.check(db, cfg, "client", c, b.code))) { res.status(400).json({ error: "bad_code" }); return null; }
+    return c;
+  };
+  r.post("/api/portal/mfa/disable", auth, wrap(async (req, res) => {
+    const c = await confirmBoth(req, res); if (!c) return;
+    await mfa.disable(db, "client", c);
+    await log(req, "portal_mfa_disable", c.id);
+    res.json({ ok: true });
+  }));
+  r.post("/api/portal/mfa/recovery", auth, wrap(async (req, res) => {
+    const c = await confirmBoth(req, res); if (!c) return;
+    const out = await mfa.regenerate(db, "client", await fresh(req));
+    await log(req, "portal_mfa_recovery", c.id);
+    res.set("Cache-Control", "no-store");
+    res.json(out);
   }));
   r.delete("/api/portal/devices/:id", auth, wrap(async (req, res) => {
     const c = req.client;

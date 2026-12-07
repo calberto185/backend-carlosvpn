@@ -127,6 +127,6 @@ async function linkSubscription(db, clientId, subId) {
 }
 
 // Lo que ve el panel: nunca el hash de la contraseña web ni las claves de acceso; solo el estado.
-const present = ({ _id, portal, portal_keys, ...c }) => ({ ...c, portal_status: { enabled: !!(portal && portal.password_hash), must_change: !!(portal && portal.must_change), set_at: (portal && portal.set_at) || null } });
+const present = ({ _id, portal, portal_keys, ...c }) => ({ ...c, portal_status: { enabled: !!(portal && portal.password_hash), must_change: !!(portal && portal.must_change), set_at: (portal && portal.set_at) || null, mfa: !!(portal && portal.mfa && portal.mfa.enabled) } });
 
 module.exports = { STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present };

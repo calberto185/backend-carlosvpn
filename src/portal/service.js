@@ -74,7 +74,7 @@ async function completeSetup(db, token, password, { now = Date.now() } = {}) {
   checkPassword(password);
   const c = info.client;
   await db.collection("portal_tokens").deleteMany({ client_id: c.id });
-  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false };
+  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: false, ...keepMfa(c) };
   await db.collection("clients").updateOne({ id: c.id }, { $set: { portal, portal_keys: loginKeys(c) } });
   await db.collection("portal_sessions").deleteMany({ client_id: c.id });
   return { client: c, logins: loginKeys(c) };
@@ -93,7 +93,7 @@ function genPassword() {
 async function adminSetPassword(db, c, password, { now = Date.now() } = {}) {
   if (!loginKeys(c).length) throw err("El cliente no tiene correo, teléfono ni Telegram con los que entrar");
   checkPassword(password);
-  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: true, by_admin: true };
+  const portal = { password_hash: await hashPassword(password), set_at: new Date(now), failed: 0, locked_until: null, devices: [], must_change: true, by_admin: true, ...keepMfa(c) };
   await db.collection("clients").updateOne({ id: c.id }, { $set: { portal, portal_keys: loginKeys(c) } });
   await db.collection("portal_sessions").deleteMany({ client_id: c.id });
   await db.collection("portal_tokens").deleteMany({ client_id: c.id });
@@ -148,12 +148,17 @@ async function checkCredentials(db, login, password, { now = Date.now() } = {}) 
   return c;
 }
 // Actualiza campos "portal.x" sin depender de que la base entienda rutas con punto.
+// Cambia solo los campos indicados (así no pisa la verificación en dos pasos si `c` es de antes).
 async function setPortal(db, c, set) {
+  const had = !!c.portal;
   const portal = { ...(c.portal || {}) };
-  for (const [k, v] of Object.entries(set)) portal[k.replace(/^portal\./, "")] = v;
+  const fields = {};
+  for (const [k, v] of Object.entries(set)) { const f = k.replace(/^portal\./, ""); portal[f] = v; fields[`portal.${f}`] = v; }
   c.portal = portal;
-  await db.collection("clients").updateOne({ id: c.id }, { $set: { portal } });
+  await db.collection("clients").updateOne({ id: c.id }, { $set: had ? fields : { portal } });
 }
+// Una clave nueva (por el bot o puesta por el admin) no quita la verificación en dos pasos.
+const keepMfa = (c) => (c && c.portal && c.portal.mfa ? { mfa: c.portal.mfa } : {});
 
 function trustedDevice(c, deviceToken, now = Date.now()) {
   if (typeof deviceToken !== "string" || deviceToken.length < 20 || deviceToken.length > 100) return null;

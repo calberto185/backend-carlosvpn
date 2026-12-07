@@ -22,7 +22,7 @@ async function load(db, envCfg, clientId) {
 async function info(db, envCfg, clientId) {
   const { client, cfg } = await load(db, envCfg, clientId);
   const ch = access.channels(cfg, client);
-  return { ...portal.summary(client), portal_url: cfg.portalUrl, code_channel: (portal.codeChannel(cfg, client) || {}).channel || null,
+  return { ...portal.summary(client), mfa: require("../auth/mfa").isEnabled("client", client), portal_url: cfg.portalUrl, code_channel: (portal.codeChannel(cfg, client) || {}).channel || null,
     channels: Object.fromEntries(CHANNELS.map((k) => [k, { ok: ch[k].ok, reason: ch[k].reason || null }])) };
 }
 

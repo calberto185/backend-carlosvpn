@@ -60,7 +60,7 @@ test("cliente solo con WhatsApp: clave temporal, entra con su teléfono y debe c
   assert.ok(r.json.message.includes("https://mivpn.carlosvm.me") && r.json.message.includes(pw));
   // El panel nunca ve el hash
   const seen = (await s.call(`/api/clients/${c.id}`, { token: s.adm })).json.client;
-  assert.equal(seen.portal, undefined); assert.equal(seen.portal_keys, undefined); assert.deepEqual({ ...seen.portal_status, set_at: null }, { enabled: true, must_change: true, set_at: null });
+  assert.equal(seen.portal, undefined); assert.equal(seen.portal_keys, undefined); assert.deepEqual({ ...seen.portal_status, set_at: null }, { enabled: true, must_change: true, set_at: null, mfa: false });
 
   // Entra con el teléfono (sin Telegram ni correo no hay código) y queda obligado a cambiarla
   const b = s.browser();
