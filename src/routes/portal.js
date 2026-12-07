@@ -344,7 +344,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const s = await mine(req, res); if (!s) return;
     const url = `${cfg.publicBaseUrl}/s/${s.sub_token}`;
     await log(req, "portal_view_link", s.id);
-    res.json({ url, qr: await QRCode.toDataURL(url, { width: 512, margin: 2 }), happ: `happ://add/${url}` });
+    res.json({ url, qr: await QRCode.toDataURL(url, { width: 512, margin: 2 }), happ: `happ://add/${url}`, apps_url: `/apps#s=${s.sub_token}` });
   }));
   r.delete("/api/portal/subscriptions/:id/hwid/:hwid", auth, wrap(async (req, res) => {
     const s = await mine(req, res); if (!s) return;

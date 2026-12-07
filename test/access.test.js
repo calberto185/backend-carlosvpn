@@ -53,8 +53,8 @@ test("mensaje de acceso: nombre de Ajustes, apps de Happ, pasos, enlace y QR; en
   assert.equal(r.json.url, url); assert.equal(r.json.lang, "ru");
   assert.match(r.json.qr, /^data:image\/png;base64,/);
   const txt = r.json.message.text;
-  assert.match(txt, /^СВИОН — доступ/); assert.ok(txt.includes(url)); assert.ok(txt.includes(settings.DEFAULT_APPS.ios));
-  assert.ok(txt.includes("https://example.com/happ.exe")); assert.ok(!txt.includes("Happ.apk"), "'-' oculta la línea del APK");
+  assert.match(txt, /^СВИОН — доступ/); assert.ok(txt.includes(url)); assert.ok(txt.includes(`/apps#s=${s.sub.sub_token}`), "un solo enlace: la página de apps del portal");
+  assert.ok(!txt.includes(settings.DEFAULT_APPS.ios) && !txt.includes("Happ.apk"), "ya no lleva la lista de descargas");
   assert.ok(txt.includes("https://t.me/soporte"));
   assert.equal(r.json.channels.telegram.ok, true); assert.equal(r.json.channels.email.reason, "no_smtp");
   assert.match(r.json.channels.whatsapp.url, /^https:\/\/wa\.me\/79123456789\?text=/);
@@ -105,7 +105,7 @@ test("enviar: Telegram se encola con el QR, el bot manda texto y foto; WhatsApp 
   const bot = createBot({ tg, api, cfg: { ...CFG, defaultLang: "es", adminIds: [] } });
   assert.equal(await bot.pump(), 1);
   const url = `https://vpn.carlosvm.me/s/${s.sub.sub_token}`;
-  assert.equal(out[0].chat, "555"); assert.ok(out[0].text.includes(url)); assert.match(out[0].text, /Happ/);
+  assert.equal(out[0].chat, "555"); assert.ok(out[0].text.includes(url)); assert.match(out[0].text, /\/apps#s=/);
   assert.ok(Buffer.isBuffer(out[1].photo) && out[1].photo.length > 100); assert.equal(out[1].caption, url);
   assert.equal((await s.db.collection("outbox").findOne({ id: r.json.queued })).state, "sent");
 });
