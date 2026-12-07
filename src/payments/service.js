@@ -194,6 +194,8 @@ async function confirmPayment(db, cfg, id, { by, via = "admin", gateway_ref, fet
   const fulfilled = await fulfill(db, cfg, id, { fetchImpl });
   const out = await getPayment(db, id);
   if (first) { try { await require("../promo").afterPaid(db, cfg, out, { fetchImpl }); } catch (e) { console.error("[promo] después del pago:", e.message); } }
+  // Comprobante firmado (toda transacción de dinero tiene el suyo). En segundo plano: no retrasa la confirmación.
+  if (first && cfg.receiptsOnConfirm !== false) setImmediate(() => require("../receipts").issueForPayment(db, cfg, id));
   changed(out, "paid");
   return { payment: out, first, fulfillment: fulfilled };
 }

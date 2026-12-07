@@ -141,6 +141,7 @@ async function updateEntry(db, id, b, { by = null, now = Date.now() } = {}) {
 async function voidEntry(db, id, reason, { by = null, now = Date.now() } = {}) {
   const cur = await C(db, "finance_entries").findOne({ id }); if (!cur) throw err("No existe ese movimiento", "NOT_FOUND");
   const why = String(reason || "").trim(); if (why.length < 3) throw err("Escribe el motivo de la anulación");
+  await require("../receipts").voidFor(db, "entry", id, why); // su comprobante pasa a «anulado» en la verificación
   await C(db, "finance_entries").updateOne({ id }, { $set: { status: "void", void_reason: why.slice(0, 300), voided_by: by, voided_at: new Date(now), history: [...(cur.history || []), { at: new Date(now), by, action: "void", reason: why.slice(0, 300) }] } });
   return view(await C(db, "finance_entries").findOne({ id }));
 }

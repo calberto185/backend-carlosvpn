@@ -26,6 +26,11 @@ async function main() {
   await db.collection("referrals").createIndex({ referred_id: 1 }, { unique: true });
   await db.collection("clients").createIndex({ ref_code: 1 }, { unique: true, partialFilterExpression: { ref_code: { $type: "string" } } });
   await db.collection("users").createIndex({ id: 1 }, { unique: true });
+  // Comprobantes firmados: número y código únicos; uno vigente por transacción.
+  await db.collection("receipts").createIndex({ number: 1 }, { unique: true });
+  await db.collection("receipts").createIndex({ code: 1 }, { unique: true });
+  await db.collection("receipts").createIndex({ kind: 1, ref_id: 1 });
+  await db.collection("receipt_files").createIndex({ receipt_id: 1 }, { unique: true });
   await db.collection("plans").createIndex({ id: 1 }, { unique: true });
   await db.collection("sessions").createIndex({ token_hash: 1 }, { unique: true });
   await db.collection("sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 }); // MongoDB borra las sesiones vencidas
