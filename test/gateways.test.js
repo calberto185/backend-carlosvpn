@@ -137,3 +137,14 @@ test("si el aviso no llega, el pedido se revisa en la pasarela al consultarlo", 
   assert.equal((await r.json()).order.state, "paid");
   assert.equal((await (await s.call(`/api/payments/${o.order.id}/gateway-check`, { method: "POST", token: s.adm })).json()).status, "not_applicable", "ya pagado");
 });
+
+test("pasarela cripto con un plan sin precio en USD: se convierte con el tipo de cambio de Finanzas", async (t) => {
+  const s = await boot(t);
+  await s.call("/api/gateways/cryptomus", { method: "PUT", token: s.adm, body: { merchant: CM.merchant, api_key: CM.apiKey } });
+  await s.db.collection("plans").updateOne({ id: "mensual" }, { $set: { price: { amount: 150, currency: "RUB" }, country_prices: [{ country: "RU", amount: 150, currency: "RUB" }] } });
+  const sin = await s.order("cm");
+  assert.equal(sin.status, 400); assert.match(sin.message || sin.error || "", /tipo de cambio RUB→USD/);
+  await fin.addRate(s.db, { date: "2026-01-01", currency: "RUB", per_usd: 80 });
+  const o = await s.order("cm");
+  assert.equal(o.status, 201); assert.equal(o.order.currency, "USD"); assert.equal(o.order.amount, 1.88, "150 / 80 = 1.875 → 1.88");
+});

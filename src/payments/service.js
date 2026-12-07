@@ -36,6 +36,18 @@ function usdPrice(plan, country) {
   throw err("Este plan no tiene precio en USD: no se puede pagar con una pasarela cripto (usa un método manual)");
 }
 
+// Pasarelas cripto (cobran en USD): el precio en USD del plan si lo tiene; si no, el del país convertido a USD con el
+// tipo de cambio de Finanzas (redondeado hacia arriba al centavo). Sin tipo de cambio, se explica qué falta.
+async function gatewayUsdPrice(db, plan, country) {
+  try { return usdPrice(plan, country); } catch { /* se convierte */ }
+  const p = plans.priceFor(plan, country);
+  if (!(p.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
+  const fin = require("../finance");
+  const v = fin.converter(await fin.settings(db))(p.amount, p.currency, new Date().toISOString().slice(0, 10), "USD");
+  if (!(v > 0)) throw err(`Este plan no tiene precio en USD ni tipo de cambio ${p.currency}→USD: pulsa «Actualizar tipos de cambio» en Finanzas → Configuración o ponle precio en USD en Planes`);
+  return { amount: Math.max(0.5, Math.ceil(v * 100) / 100), currency: "USD" };
+}
+
 // Mercado Pago cobra en la moneda de su cuenta (PEN en Perú): el precio del país si ya está en esa moneda, o convertido
 // con el tipo de cambio de Finanzas (redondeado hacia arriba a 0.10). Sin tipo de cambio no se ofrece.
 async function localPrice(db, plan, country, cur) {
@@ -119,7 +131,7 @@ async function createOrder(db, cfg, input, ctx = {}) {
     if (renew.status === "revoked") throw err("Esa suscripción ya fue revocada");
   }
 
-  const price = !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : usdPrice(plan, country);
+  const price = !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : await gatewayUsdPrice(db, plan, country);
   if (!(price.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
   // Descuento: el cupón escrito, uno personal (oferta de renovación) o el de referido en su primera compra; el mayor.
   const discount = await require("../promo").resolve(db, { code: input.coupon ? String(input.coupon) : "", client: known, plan_id: plan.id, mode, currency: price.currency, amount: money(price.amount) });
@@ -281,4 +293,4 @@ async function listPayments(db, { state, client_id, q, limit = 200 } = {}) {
 
 const present = ({ _id, ...p }) => ({ ...p, state_effective: effectiveState(p) });
 
-module.exports = { syncGateway, localPrice, createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, findClient, RENEW_MODES, OPEN };
+module.exports = { syncGateway, localPrice, gatewayUsdPrice, createOrder, reportPayment, confirmPayment, rejectPayment, fulfill, getPayment, getByGatewayRef, listPayments, present, effectiveState, usdPrice, pick, findClient, RENEW_MODES, OPEN };
