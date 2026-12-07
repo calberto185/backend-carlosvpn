@@ -129,6 +129,16 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.json({ subscription: pres(s, false), panel_sync });
   }));
 
+  // Días «a cuenta»: el cliente sigue conectado sin haber pagado; se descuentan de su próximo pago (y se le avisa).
+  r.post("/api/subscriptions/:id/credit", requirePerm("subscriptions", "update"), wrap(async (req, res) => {
+    const b = req.body || {};
+    let out;
+    try { out = await require("../admin/credit").giveCredit(db, cfg, req.params.id, { days: b.days, note: b.note, by: (req.user && (req.user.name || req.user.email)) || "" }, { fetchImpl }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); if (e.code === "NOT_FOUND") return res.status(404).json({ error: "not_found" }); throw e; }
+    await audit(db, req, "subscription_credit", out.subscription.id, { days: Number(b.days), note: String(b.note || "").slice(0, 300), panel_sync: out.panel_sync });
+    res.json({ subscription: pres(out.subscription, false), panel_sync: out.panel_sync, notified: out.notified });
+  }));
+
   // --- Usuarios (solo admin). La contraseña se genera y se muestra una única vez. ---
   r.get("/api/users", requirePerm("users", "view"), wrap(async (_req, res) => res.json({ users: await listUsers(db) })));
   r.post("/api/users", requirePerm("users", "create"), adminOnly, wrap(async (req, res) => {

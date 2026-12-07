@@ -57,7 +57,11 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
   };
   r.get("/api/payments", requirePerm("payments", "view"), wrap(async (req, res) => {
     const { state, client_id, q, limit } = req.query;
-    res.json({ payments: await withClient((await payments.listPayments(db, { state, client_id, q, limit })).map(payments.present)) });
+    const rows = await withClient((await payments.listPayments(db, { state, client_id, q, limit })).map(payments.present));
+    // Órdenes abiertas: qué periodo cubriría el pago si se confirma ahora (para revisar antes de confirmar).
+    const period = require("../payments/period");
+    for (const p of rows) if ((p.state === "pending" || p.state === "verifying") && !p.period) { try { p.coverage = await period.preview(db, cfg, p); } catch { /* sin vista previa */ } }
+    res.json({ payments: rows });
   }));
   // Contador para el menú: cuántos pagos esperan revisión y desde hace cuánto el más antiguo.
   r.get("/api/payments/summary", requirePerm("payments", "view"), wrap(async (_req, res) => {
@@ -82,6 +86,41 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
     if (!f) return res.status(404).json({ error: "not_found" });
     await audit(db, req, "payment_proof_view", req.params.id);
     proof.send(res, f, `comprobante-${req.params.id.slice(0, 8)}`);
+  }));
+  // El admin adjunta el comprobante de un pago recibido por él (foto del voucher, captura o PDF). Mismos controles antifraude.
+  const who = (req) => (req.user ? req.user.name || req.user.email || req.user.id : "admin");
+  const openOrder = async (req, res) => {
+    const p = await payments.getPayment(db, req.params.id);
+    if (!p) { res.status(404).json({ error: "not_found" }); return null; }
+    if (!["pending", "verifying"].includes(p.state)) { res.status(409).json({ error: "order_closed", message: `La orden ya está ${p.state}` }); return null; }
+    return p;
+  };
+  const recheck = async (id) => {
+    const rv = require("../payments/review");
+    const p = await payments.getPayment(db, id);
+    const alerts = await rv.check(db, p, await rv.policy(db));
+    await db.collection("payments").updateOne({ id }, { $set: { review: { alerts, checked_at: new Date() } } });
+    return payments.getPayment(db, id);
+  };
+  r.post("/api/payments/:id/proof", requirePerm("payments", "update"), express.raw({ type: () => true, limit: proof.MAX_BYTES + 1024 }), wrap(async (req, res) => {
+    const p = await openOrder(req, res); if (!p) return;
+    let file;
+    try { file = await proof.save(db, p, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), { by: who(req) }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
+    const ref = String(req.query.reference || "").trim().slice(0, 200);
+    await db.collection("payments").updateOne({ id: p.id }, { $set: { evidence_file: file, evidence_by: who(req), ...(ref ? { reference: ref } : {}), updatedAt: new Date() } });
+    const out = await recheck(p.id);
+    await audit(db, req, "payment_proof_admin", p.id, { file: file.mime, size: file.size });
+    res.json({ payment: (await withClient([payments.present(out)]))[0] });
+  }));
+  // Pago en efectivo, en mano: queda quién lo recibió, cuándo y una nota (va en el comprobante firmado).
+  r.post("/api/payments/:id/cash", requirePerm("payments", "update"), wrap(async (req, res) => {
+    const p = await openOrder(req, res); if (!p) return;
+    const b = req.body || {}, ref = String(b.reference || "").trim().slice(0, 200);
+    await db.collection("payments").updateOne({ id: p.id }, { $set: { received: { how: "cash", by: who(req), at: new Date(), note: String(b.note || "").trim().slice(0, 300) }, ...(ref ? { reference: ref } : {}), updatedAt: new Date() } });
+    const out = await recheck(p.id);
+    await audit(db, req, "payment_cash", p.id, { note: String(b.note || "").slice(0, 300) });
+    res.json({ payment: (await withClient([payments.present(out)]))[0] });
   }));
   // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
   r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {

@@ -65,6 +65,9 @@ async function paymentData(db, p) {
     discount: d && Number(d.off || (p.list_amount - p.amount)) > 0 ? { label: d.code || d.kind || "", amount: Number(d.off ?? (p.list_amount - p.amount)) } : null,
     method: pick(p.method_snapshot && p.method_snapshot.names, lang) || p.method_type, reference: p.gateway_ref || p.reference || "",
     ...(evidenceOf(p) ? { evidence: evidenceOf(p) } : {}),
+    // Pago en mano: quién lo recibió. Periodo cubierto (pagos desde esta versión): del … al …, y días usados después del vencimiento.
+    ...(p.received ? { received: { how: p.received.how, by: p.received.by || "", note: p.received.note || "" } } : {}),
+    ...(p.period && p.period.from ? { period: { from: new Date(p.period.from).toISOString(), to: new Date(p.period.to).toISOString(), used_days: Number(p.period.used_days || 0) } } : {}),
   } };
 }
 // Evidencia (archivo subido por el cliente): su huella va firmada dentro del comprobante. Solo archivos con huella guardada.

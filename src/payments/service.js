@@ -22,6 +22,7 @@ const notify = require("../notify/service");
 const evidenceMsg = (m) => (m && Number.isInteger(Number(m.chat_id)) && Number.isInteger(Number(m.message_id)) ? { chat_id: Number(m.chat_id), message_id: Number(m.message_id) } : null);
 const adminNotify = require("../notify/admin");
 const review = require("./review");
+const period = require("./period");
 const { emit } = require("../lib/events");
 // Aviso en tiempo real (panel y área del cliente) de que una orden cambió. Solo ids, nunca datos.
 const changed = (p, action) => { if (p) emit("payment", { payment_id: p.id, client_id: p.client_id, action }); };
@@ -248,9 +249,12 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       let reactivated = false;
       if (p.keep_expires_at) sub = await ops.getSubscriptionById(db, p.subscription_id);
       else {
-        sub = await ops.extendSubscription(db, p.subscription_id, days);
+        // Desde cuándo cuenta: a tiempo → su vencimiento; usó días sin pagar (gracia o a cuenta) → se cobran; suspendida → desde hoy.
+        const before = await ops.getSubscriptionById(db, p.subscription_id);
+        const cov = before ? period.coverage(cfg, before, days) : null;
+        sub = await ops.extendSubscription(db, p.subscription_id, days, cov ? { base: cov.from, clearCredit: true } : {});
         reactivated = !!sub.reactivated;
-        await db.collection("payments").updateOne({ id }, { $set: { keep_expires_at: sub.expires_at, keep_reactivated: reactivated } });
+        await db.collection("payments").updateOne({ id }, { $set: { keep_expires_at: sub.expires_at, keep_reactivated: reactivated, ...(cov ? { period: { ...cov, to: sub.expires_at } } : {}) } });
       }
       if (p.keep_reactivated) reactivated = true;
       const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
@@ -274,7 +278,10 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       if (mode === "replace") await revokeReplaced(db, cfg, p.replaces_subscription_id, sub.id, { fetchImpl });
     }
     if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
-    await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", updatedAt: new Date() } });
+    // Periodo cubierto (para el comprobante y el aviso). Las renovaciones ya lo guardaron arriba.
+    const pp = await getPayment(db, id);
+    const per = pp.period || { from: new Date((pp.provisional && pp.provisional.at) || Date.now()).toISOString(), to: sub.expires_at, used_days: 0, carry_days: pp.carryover_days || 0, reason: "new" };
+    await db.collection("payments").updateOne({ id }, { $set: { fulfillment: "done", subscription_id: sub.id, fulfilled_at: new Date(), fulfillment_error: "", period: per, updatedAt: new Date() } });
     try { await require("../promo").applyCredit(db, cfg, p.client_id, sub.id, { fetchImpl }); } catch (e) { console.error("[promo] días a favor:", e.message); }
     try { await notify.enqueueOrderEvent(db, cfg, await getPayment(db, id), "delivered"); } catch (e) { console.error("[notify] entrega:", e.message); }
     return { ok: true, subscription_id: sub.id };
