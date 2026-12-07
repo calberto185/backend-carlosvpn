@@ -20,10 +20,8 @@ const FONTS = {
 };
 const TEXT_KEYS = new Set(Object.keys(DEFAULT_STRINGS.es));
 // Archivos: tipo real por contenido, tamaño máximo. Sin SVG (podría llevar código).
+// Logo, ícono web e imagen para compartir son de todo el proyecto: panel → Marca (admin/brand.js).
 const ASSETS = {
-  logo: { max: 512 * 1024, types: ["png", "jpg", "webp"] },
-  favicon: { max: 128 * 1024, types: ["png", "ico"] },
-  og: { max: 1024 * 1024, types: ["png", "jpg"] },
   font: { max: 600 * 1024, types: ["woff2"] },
 };
 const MIME = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", ico: "image/x-icon", woff2: "font/woff2" };

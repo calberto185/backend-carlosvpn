@@ -38,7 +38,10 @@ async function main() {
   const api = createWaApi({ baseUrl: BASE, serviceKey: env.BOT_API_KEY });
   const baseCfg = { channel: "whatsapp", brandName: env.BRAND_NAME || "Carlos VPN", brandNameRu: env.BRAND_NAME_RU || "КарлосВПН", supportUrl: /^https?:\/\/\S+$/.test(env.SUPPORT_URL || "") ? env.SUPPORT_URL : "", defaultLang: norm(env.DEFAULT_LOCALE) || "es" };
 
-  let cur = null; // { key, conf, adapter, bot, transport }
+  let cur = null; // { key, conf, adapter, bot, botCfg, transport }
+  // Nombre de la marca (panel → Marca): cambia en caliente, no reinicia la sesión de WhatsApp.
+  const setBrand = (b) => { if (b && b.name) { baseCfg.brandName = b.name; baseCfg.brandNameRu = b.name_ru || b.name; } };
+  const confKey = (c) => JSON.stringify({ ...c, brand: undefined });
   let last = { status: "off" };
   const report = (st) => { last = { ...st, provider: cur ? cur.conf.provider : "" }; api.waState(last).catch((e) => log.error("[wa] estado:", e.message)); };
   setInterval(() => api.waState(last).catch(() => {}), 60000); // latido: el panel sabe que el proceso está vivo
@@ -63,12 +66,13 @@ async function main() {
       }
       return { items: keep };
     } };
-    const bot = createBot({ tg: transport.tg, api: botApi, cfg: { ...baseCfg, adminIds: conf.admins || [], supportUrl: conf.support_url || baseCfg.supportUrl, termsUrl: conf.terms_url || "" }, hooks: {
+    const botCfg = { ...baseCfg, adminIds: conf.admins || [], supportUrl: conf.support_url || baseCfg.supportUrl, termsUrl: conf.terms_url || "" };
+    const bot = createBot({ tg: transport.tg, api: botApi, cfg: botCfg, hooks: {
       // Foto o PDF que el cliente manda como comprobante: se baja de WhatsApp y se guarda en la orden.
       proof: async (m, orderId) => { const buf = await m.wa_media.fetch(); await api.uploadProof(orderId, m.chat.id, buf, m.wa_media.mime); },
     } });
     transport.onUpdate = (u) => bot.handleUpdate(u);
-    const me = { key: JSON.stringify(conf), conf, transport, bot, adapter: null };
+    const me = { key: confKey(conf), conf, transport, bot, botCfg, adapter: null };
     cur = me;
     if (conf.provider === "cloud") {
       const c = conf.cloud || {};
@@ -90,7 +94,9 @@ async function main() {
   const reload = () => (reloading = reloading.then(async () => {
     let conf;
     try { conf = await api.waConfig(); } catch (e) { log.error("[wa] configuración:", e.message); return; }
-    const key = JSON.stringify(conf);
+    setBrand(conf.brand);
+    if (cur) Object.assign(cur.botCfg, { brandName: baseCfg.brandName, brandNameRu: baseCfg.brandNameRu });
+    const key = confKey(conf);
     if (cur && cur.key === key) return;
     await stop();
     if (!conf.enabled) { report({ status: "off" }); log.log("[wa] desactivado en el panel"); return; }

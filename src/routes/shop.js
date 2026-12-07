@@ -5,6 +5,8 @@ const express = require("express");
 const catalog = require("../payments/catalog");
 const settings = require("../admin/settings");
 const shopSettings = require("../admin/shopSettings");
+const brandSvc = require("../admin/brand");
+const { assetHandler } = require("./brand");
 const plansSvc = require("../admin/plans");
 const { createRateLimiter } = require("../lib/rateLimit");
 const { normalize } = require("../i18n");
@@ -47,14 +49,17 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
     const s = await shopSettings.get(db);
     const eff = settings.effective(cfg, await settings.getGeneral(db));
     const lang = shopSettings.langFor(s, normalize(req.query.lang), req.get("accept-language"));
+    const b = brandSvc.publicView(cfg, await brandSvc.get(db), lang, "/api/shop/brand"); // nombre, logo, ícono y metadatos: panel → Marca
+    const strings = shopSettings.stringsFor(s, lang);
+    if (b.slogan && !((s.texts || {})[lang] || {})["hero.title"]) strings["hero.title"] = b.slogan; // el eslogan, salvo texto propio de la tienda
     const geo = String(req.get("cf-ipcountry") || "").toUpperCase(); // con Cloudflare: país de la visita como sugerencia
     return {
       lang, languages: s.languages,
-      brand: s.brand || settings.brandFor(eff.subTitle || cfg.brandName, lang) || cfg.brandName,
+      brand: b.name, slogan: b.slogan,
       theme: s.theme, font: s.font, font_stack: shopSettings.FONTS[s.font] || shopSettings.FONTS.system, font_url: s.font === "custom" ? shopSettings.assetUrl(s, "font") : null,
-      logo_url: shopSettings.assetUrl(s, "logo"), favicon_url: shopSettings.assetUrl(s, "favicon"),
-      sections: s.sections, strings: shopSettings.stringsFor(s, lang),
-      meta: { title: s.meta.title[lang] || "", description: s.meta.description[lang] || "" },
+      logo_url: b.logo_url, favicon_url: b.favicon_url, og_url: b.og_url,
+      sections: s.sections, strings,
+      meta: { title: b.meta.title, description: b.meta.description || b.description.replace(/\s+/g, " ").slice(0, 300), keywords: b.meta.keywords },
       support_url: eff.supportUrl || "", bot_url: s.contact.telegram ? cfg.botUrl || "" : "", wa_url: s.contact.whatsapp ? await require("../admin/whatsappSettings").waLink(db, lang) : null,
       contact_email: s.contact.email || "", portal_url: portalFor(cfg, hostOf(req)),
       country_hint: /^[A-Z]{2}$/.test(geo) && geo !== "XX" ? geo : null,
@@ -78,6 +83,7 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
     res.json(shape(out, s, lang));
   }));
   // Logo, favicon, imagen para compartir y fuente propia (la URL lleva ?v=<versión>: se cachea mucho tiempo).
+  r.get("/api/shop/brand/assets/:kind", assetHandler(db));
   r.get("/api/shop/assets/:kind", wrap(async (req, res) => {
     const a = await shopSettings.getAsset(db, req.params.kind);
     if (!a) return res.status(404).json({ error: "not_found" });
@@ -109,10 +115,10 @@ function shopRouter({ db, cfg, fetchImpl = fetch }) {
     const m = /^\/plan\/([a-z0-9][a-z0-9_-]{0,39})$/.exec(path);
     if (m) { const p = await plansSvc.getPlan(db, m[1]); if (p && p.active && p.visible) { title = `${p.names[c.lang] || p.names.en || p.names.es || p.id} · ${c.brand}`; desc = (p.descriptions || {})[c.lang] || desc; } }
     const url = `https://${host}${path}`;
-    const og = shopSettings.assetUrl(s, "og") || shopSettings.assetUrl(s, "logo");
+    const og = c.og_url || c.logo_url;
     const head = [
       `<title>${esc(title)}</title>`, `<meta name="description" content="${esc(desc)}">`,
-      s.meta.keywords[c.lang] ? `<meta name="keywords" content="${esc(s.meta.keywords[c.lang])}">` : "",
+      c.meta.keywords ? `<meta name="keywords" content="${esc(c.meta.keywords)}">` : "",
       `<meta name="robots" content="${s.meta.index ? "index, follow" : "noindex, nofollow"}">`,
       `<meta name="theme-color" content="${esc(s.theme.hero_from)}">`, `<link rel="canonical" href="${esc(url)}">`,
       c.favicon_url ? `<link rel="icon" href="${esc(c.favicon_url)}">` : "",

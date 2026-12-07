@@ -24,7 +24,7 @@ async function botView(db, cfg) {
   const s = await raw(db);
   let support = cfg.supportUrl || "";
   try { support = general.effective(cfg, await general.getGeneral(db)).supportUrl || support; } catch { /* el del .env */ }
-  return { token: open(cfg, s.token), admins: cfg.adminTelegramIds || [], support_url: support, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms` };
+  return { brand: { name: cfg.brandName || "", name_ru: cfg.brandNameRu || "" }, token: open(cfg, s.token), admins: cfg.adminTelegramIds || [], support_url: support, terms_url: `${String(cfg.shopUrl || "").replace(/\/+$/, "")}/legal/terms` };
 }
 
 function applyTo(cfg, s) {

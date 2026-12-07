@@ -92,7 +92,7 @@ const T = {
 const fill = (s, v) => Object.entries(v).reduce((a, [k, x]) => a.split(`{${k}}`).join(String(x)), s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const langOf = (cfg, lang) => normalize(lang) || normalize(cfg.defaultLocale) || "es";
-const brandOf = (cfg, l) => settings.brandFor(cfg.subTitle || cfg.brandName, l) || cfg.brandName || "VPN";
+const brandOf = (cfg, l) => require("../admin/brand").nameFor(cfg, l);
 // Cómo se muestra cada forma de entrar: @usuario con arroba; correo, +teléfono e ID tal cual.
 const show = (k) => (k.includes("@") || k.startsWith("+") || /^\d+$/.test(k) ? k : `@${k}`);
 
