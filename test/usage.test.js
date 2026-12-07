@@ -40,10 +40,17 @@ test("uso por cliente: consumo diario por diferencia, banderas (abuso, tráfico,
   const R = Object.fromEntries(o.rows.map((r) => [r.sub_id, r]));
   assert.deepEqual(R.sa.flags, ["abuse"]); assert.deepEqual(R.sb.flags.sort(), ["devices", "traffic"]); assert.deepEqual(R.sc.flags, ["never"]);
   assert.equal(o.rows[0].sub_id, "sa", "ranking por consumo"); assert.equal(o.kpis.abuse, 1); assert.equal(o.kpis.never, 1);
-  assert.equal(await usage.alerts(db, cfg, { now: now + 3600e3 }), 3);
+  const monday = new Date(now + 3600e3 - 5 * 3600e3).getUTCDay() === 1; // los lunes se suma el resumen de inactivos
+  assert.equal(await usage.alerts(db, cfg, { now: now + 3600e3 }), monday ? 4 : 3);
   assert.equal(await usage.alerts(db, cfg, { now: now + 2 * 3600e3 }), 0, "una vez al día");
   const msg = await db.collection("outbox").findOne({ kind: "admin_alert" });
   assert.match(msg.text, /Consumo muy alto: Ana/); assert.match(msg.text, /Beto está en el límite de dispositivos \(2\/2\)/);
+  if (monday) assert.match(msg.text, /nunca se conectaron/);
+  // El resumen semanal de inactivos solo sale en lunes (hora de Lima).
+  const nextMonday = (() => { const d = new Date(now); d.setUTCDate(d.getUTCDate() + ((8 - new Date(now - 5 * 3600e3).getUTCDay()) % 7 || 7)); d.setUTCHours(17, 0, 0, 0); return d.getTime(); })();
+  for (const a of await db.collection("usage_alerts").find({}).toArray()) await db.collection("usage_alerts").deleteOne({ id: a.id });
+  assert.equal(await usage.alerts(db, cfg, { now: nextMonday }) >= 1, true);
+  assert.ok((await db.collection("outbox").find({ kind: "admin_alert" }).toArray()).some((m) => /nunca se conectaron/.test(m.text)), "resumen de inactivos el lunes");
   // Permisos y API.
   const app = createApp({ repo: {}, providers: {}, cfg, db });
   const server = await new Promise((res) => { const s = app.listen(0, () => res(s)); });
