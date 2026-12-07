@@ -56,6 +56,10 @@ test("Marca: el nombre del panel manda en todo (bots, portal, tienda, suscripci�
   const pub = (await s.call("/api/brand?lang=ru")).json;
   assert.equal(pub.name, "Нова ВПН"); assert.equal(pub.slogan, "Интернет без границ"); assert.equal(pub.logo_url, null);
   assert.equal((await s.call("/api/portal/info", { headers: { "accept-language": "es-PE" } })).json.brand, "Nova VPN");
+  const pinfo = (await s.call("/api/portal/info")).json;
+  assert.match(pinfo.theme.primary, /^#[0-9a-f]{6}$/, "el área de clientes recibe el tema de la tienda"); assert.ok(pinfo.theme.font_stack); assert.equal(pinfo.theme.font_url, null);
+  await s.call("/api/shop-admin", { method: "PUT", token: s.adm, body: { theme: { mode: "light", primary: "#ff0066", accent: "#00aa88", hero_from: "#111111", hero_to: "#222222", radius: "sm" } } });
+  assert.equal((await s.call("/api/portal/info")).json.theme.primary, "#ff0066");
   const shop = (await s.call("/api/shop/config?lang=es")).json;
   assert.equal(shop.brand, "Nova VPN"); assert.equal(shop.strings["hero.title"], "Internet sin fronteras", "el eslogan en la portada");
   assert.equal(shop.meta.title, "Nova VPN — planes"); assert.equal(shop.meta.description, "VPN rápida para Perú y Rusia. Soporte 24/7.", "sin descripción SEO: la de la marca");

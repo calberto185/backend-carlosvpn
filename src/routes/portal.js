@@ -4,6 +4,7 @@
 const crypto = require("crypto");
 const express = require("express");
 const brandSvc = require("../admin/brand");
+const shopSettings = require("../admin/shopSettings");
 const mfa = require("../auth/mfa");
 const { verifyPassword } = require("../lib/password");
 const { assetHandler } = require("./brand");
@@ -84,10 +85,20 @@ function portalRouter({ db, cfg, fetchImpl }) {
   r.get("/api/portal/info", wrap(async (req, res) => {
     const eff = settings.effective(cfg, await settings.getGeneral(db));
     const b = brandSvc.publicView(cfg, await brandSvc.get(db), normalize(req.query.lang) || normalize(String(req.get("accept-language") || "").slice(0, 2)) || "en", "/api/portal/brand");
-    res.json({ brand: b.name, slogan: b.slogan, logo_url: b.logo_url, favicon_url: b.favicon_url, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "",
+    // Tema (panel → Tienda → Apariencia): el área de clientes se ve igual que la tienda.
+    const shop = await shopSettings.get(db);
+    const theme = { ...shop.theme, font_stack: shopSettings.FONTS[shop.font] || shopSettings.FONTS.system, font_url: shop.font === "custom" ? shopSettings.assetUrl(shop, "font")?.replace("/api/shop/assets/", "/api/portal/theme/") || null : null };
+    res.json({ brand: b.name, slogan: b.slogan, logo_url: b.logo_url, favicon_url: b.favicon_url, theme, support_url: eff.supportUrl || "", bot_url: cfg.botUrl || "",
       signup: { email: signup.enabled(cfg), telegram: !!cfg.botUrl } });
   }));
   r.get("/api/portal/brand/assets/:kind", assetHandler(db));
+  // Fuente propia del tema (la misma de la tienda), servida en este dominio.
+  r.get("/api/portal/theme/:kind", wrap(async (req, res) => {
+    const a = req.params.kind === "font" ? await shopSettings.getAsset(db, "font") : null;
+    if (!a) return res.status(404).json({ error: "not_found" });
+    res.set({ "Content-Type": a.mime, "Content-Length": String(a.data.length), "X-Content-Type-Options": "nosniff", "Cache-Control": req.query.v === a.v ? "public, max-age=31536000, immutable" : "public, max-age=300" });
+    res.end(a.data);
+  }));
   r.get("/api/portal/countries", wrap(async (_req, res) => {
     res.set("Cache-Control", "public, max-age=3600");
     res.json({ countries: (await db.collection("countries").find({}).toArray()).map((c) => ({ code: c.code, name: c.name, native: c.native || "" })).sort((a, b) => a.name.localeCompare(b.name)) });
