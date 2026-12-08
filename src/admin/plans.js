@@ -145,6 +145,26 @@ async function listPlans(db, { activeOnly = false } = {}) {
 
 const getPlan = (db, id) => db.collection("plans").findOne({ id });
 
+// ¿Quién usa este plan? Suscripciones vigentes (no revocadas), órdenes abiertas y pagos ya hechos (historial).
+async function planUsage(db, id) {
+  const subs = (await db.collection("subscriptions").find({ plan_id: id }).toArray()).filter((s) => s.status !== "revoked");
+  const open = (await db.collection("payments").find({ plan_id: id }).toArray()).filter((p) => ["pending", "verifying"].includes(p.state));
+  const paid = (await db.collection("payments").find({ plan_id: id, state: "paid" }).toArray()).length;
+  return { subscriptions: subs.length, open_orders: open.length, paid_payments: paid, subscription_ids: subs.slice(0, 20).map((s) => s.id) };
+}
+// Borrar un plan: solo si ninguna suscripción vigente ni orden abierta lo usa (los pagos guardan su copia del plan,
+// así que el historial y los comprobantes no se pierden). Si se usa, la alternativa es desactivarlo y ocultarlo.
+async function deletePlan(db, id) {
+  const cur = await db.collection("plans").findOne({ id });
+  if (!cur) throw Object.assign(new Error("No existe ese plan"), { code: "NOT_FOUND" });
+  const u = await planUsage(db, id);
+  if (u.subscriptions || u.open_orders) {
+    throw Object.assign(new Error(`No se puede borrar: lo usan ${u.subscriptions} suscripción(es) vigente(s) y ${u.open_orders} orden(es) abierta(s). Revócalas o bórralas (o rechaza las órdenes) primero, o desactiva y oculta el plan.`), { code: "IN_USE", usage: u });
+  }
+  await db.collection("plans").deleteOne({ id });
+  return u;
+}
+
 // Tres planes de ejemplo. Nacen INACTIVOS y con precio 0: no se pueden vender hasta que se fijen los precios reales.
 const EXAMPLES = [
   { id: "mensual", days: 30, names: { es: "Mensual", en: "Monthly", ru: "Месяц" }, sort: 1 },
@@ -163,4 +183,4 @@ async function seedExamplePlans(db, { panel_ids = [] } = {}) {
   return created;
 }
 
-module.exports = { cleanNames, cleanTexts, priceFor, validatePlan, createPlan, updatePlan, listPlans, getPlan, seedExamplePlans, CURRENCIES };
+module.exports = { cleanNames, cleanTexts, priceFor, validatePlan, createPlan, updatePlan, listPlans, getPlan, planUsage, deletePlan, seedExamplePlans, CURRENCIES };

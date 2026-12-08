@@ -231,3 +231,17 @@ test("renovar con una nueva conserva los límites propios (p. ej. 5 dispositivos
   const u2 = [...s.stub.users.values()].find((u) => u.shortUuid === nu.accounts[0].short_uuid);
   assert.equal(u2.hwidDeviceLimit, 5, "la nueva hereda 5 dispositivos");
 });
+
+test("plan con cuota de GB: al renovar (sumar días) el contador de tráfico vuelve a 0, una sola vez", async (t) => {
+  const s = await boot(t);
+  const tk = await s.login("admin@test.com");
+  await s.db.collection("plans").updateOne({ id: "mensual" }, { $set: { traffic: { mode: "quota", gb: 80 } } });
+  const { id } = await firstSub(s, tk);
+  const sub = await s.db.collection("subscriptions").findOne({ id });
+  const user = [...s.stub.users.values()].find((u) => u.shortUuid === sub.accounts[0].short_uuid);
+  const before = s.stub.log.filter((l) => /reset-traffic/.test(JSON.stringify(l))).length;
+  const p = await renew(s, tk, id);
+  assert.ok(p.traffic_reset_at, "se reinició el tráfico");
+  assert.equal(s.stub.log.filter((l) => /reset-traffic/.test(JSON.stringify(l))).length, before + 1);
+  void user;
+});

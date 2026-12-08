@@ -259,6 +259,13 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       if (p.keep_reactivated) reactivated = true;
       const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
       if (sync.failed.length) throw new Error(`No se pudo actualizar el panel: ${sync.failed.map((f) => f.error).join("; ").slice(0, 200)}`);
+      // Planes con cuota de GB: renovar = paquete nuevo (el contador de tráfico vuelve a 0). Una sola vez por pago.
+      const tr = (p.plan_snapshot && p.plan_snapshot.traffic) || {};
+      if (tr.mode === "quota" && !p.traffic_reset_at) {
+        const rs = await remna.propagate(db, cfg, sub, "reset_traffic", {}, { fetchImpl });
+        if (rs.some((r) => !r.ok && !r.skipped)) console.error("[pagos] no se pudo reiniciar el tráfico:", rs.map((r) => r.error).filter(Boolean).join("; "));
+        else await db.collection("payments").updateOne({ id }, { $set: { traffic_reset_at: new Date() } });
+      }
     } else {
       sub = p.delivered_subscription_id ? await ops.getSubscriptionById(db, p.delivered_subscription_id) : null;
       if (!sub) {

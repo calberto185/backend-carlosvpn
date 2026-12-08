@@ -1,6 +1,7 @@
 // Lógica del bot de Telegram. Recibe `tg` y `api` por parámetro para poder probarla sin red.
 const QRCode = require("qrcode");
 const { t, norm, LANGS } = require("./strings");
+const { CMD_KEYS } = require("./menu");
 
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
@@ -646,6 +647,9 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     }
     if (/^\/(start|menu)\b/.test(text)) return menu(chat, s, from);
     if (/^\/lang\b/.test(text)) return langScreen(chat, s);
+    // Comandos del botón «Menú» de Telegram (/buy, /myvpn, /sos…): hacen lo mismo que los botones del teclado.
+    const cmd = /^\/([a-z]+)(?:@\w+)?\s*$/.exec(text);
+    if (cmd && CMD_KEYS[cmd[1]]) return runKey(CMD_KEYS[cmd[1]], chat, s, from);
     const key = labelMap.get(text);
     if (key) return runKey(key, chat, s, from);
     if (s.step === "msg") {
