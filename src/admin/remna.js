@@ -201,7 +201,7 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
   try {
     for (const panelId of plan.panel_ids) {
       const { rw, panel } = await clientFor(db, cfg, panelId, { fetchImpl });
-      const username = `cv-${crypto.randomBytes(6).toString("hex")}`;
+      const username = require("./panelLabels").username(input.name_hint || input.label);
       const body = {
         username,
         expireAt: panelExpireAt,

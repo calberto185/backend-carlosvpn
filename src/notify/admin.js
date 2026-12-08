@@ -199,9 +199,9 @@ async function enqueueSupportCard(db, cfg, { who, client_id = null, text }, { no
 }
 
 // Alerta del sistema (vigilancia y agenda): a todos los admins por Telegram/WhatsApp y a sus correos.
-async function enqueueAlert(db, cfg, { key, text, subject }, { now = Date.now() } = {}) {
+async function enqueueAlert(db, cfg, { key, text, subject, actions = [] }, { now = Date.now() } = {}) {
   const out = [];
-  for (const a of staff(cfg)) { const id = await put(db, base(`${key}|${a.k}`, a.to, text.slice(0, 3900), { channel: a.channel, kind: "admin_alert", actions: [], copy_from: null }, now)); if (id) out.push(id); }
+  for (const a of staff(cfg)) { const id = await put(db, base(`${key}|${a.k}`, a.to, text.slice(0, 3900), { channel: a.channel, kind: "admin_alert", actions, copy_from: null }, now)); if (id) out.push(id); }
   if ((cfg.adminEmails || []).length && cfg.smtp && cfg.smtp.host && cfg.smtp.from) {
     for (const to of cfg.adminEmails) { const id = await put(db, base(`${key}|${to}`, to, text, { channel: "email", kind: "admin_alert", subject: subject || "Aviso del sistema" }, now)); if (id) out.push(id); }
   }

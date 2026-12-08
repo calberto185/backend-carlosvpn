@@ -60,6 +60,13 @@ function message(cfg, sub, client, k, now = Date.now(), { planDays = 0, tz = "UT
   return { lang, kind, renew, ...out };
 }
 
+function courtesyMessage(cfg, sub, client, tz) {
+  const lang = normalize(client.lang) || normalize(sub.language) || cfg.defaultLocale;
+  const brand = lang === "ru" ? cfg.brandNameRu || cfg.brandName : cfg.brandName;
+  const vars = { brand, label: sub.label || client.name || "VPN", date: fday(new Date(sub.expires_at).getTime(), tz, lang) };
+  return { lang, kind: "courtesy", renew: "", subject: `${brand}: ${renderText(lang, "courtesySubj", vars)}`, text: renderText(lang, "courtesy", vars) };
+}
+
 // Por dónde avisar: su canal preferido (o el primero que tenga). El día que vence y el último día de gracia, por todos.
 function channelsFor(cfg, c, kind, k) {
   const digits = String(c.whatsapp || "").replace(/\D/g, "");
@@ -75,14 +82,18 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
   const created = [];
   for (const sub of subs) {
     if (!sub.client_id || sub.provisional) continue; // acceso provisional: no se avisa de vencimiento
+    // Cortesía: sin avisos de cobro; un solo aviso amable antes de vencer (y ninguno si es «sin vencimiento»).
+    const courtesy = require("../admin/courtesy").isCourtesy(sub);
+    if (sub.no_expiry) continue;
     const k = dueOffset(cfg, sub, now);
     if (k === null) continue;
+    if (courtesy && k !== Math.max(...(cfg.notifyDays || [0]).filter((x) => x > 0), 0)) continue;
     const client = await db.collection("clients").findOne({ id: sub.client_id });
     if (!client || client.state === "bloqueado") continue;
     const tz = tzOf(cfg, client);
     if (!inHours(cfg, tz, now)) continue; // de madrugada no: se envía en la próxima vuelta dentro de su horario
     const plan = sub.plan_id ? await db.collection("plans").findOne({ id: sub.plan_id }) : null;
-    const msg = message(cfg, sub, client, k, now, { planDays: (plan && plan.duration_days) || 0, tz });
+    const msg = courtesy ? courtesyMessage(cfg, sub, client, tz) : message(cfg, sub, client, k, now, { planDays: (plan && plan.duration_days) || 0, tz });
     const base = `${sub.id}|${sub.expires_at}|${k}`;
     // Push del navegador (si activó las notificaciones en mivpn): una vez por aviso.
     try {

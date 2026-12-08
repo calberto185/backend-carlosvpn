@@ -10,6 +10,8 @@ async function tick(db, cfg, { fetchImpl, transport, now } = {}) {
   out.suspended = (await step("suspender", () => suspendExpired(db, cfg, { fetchImpl, now }))) || [];
   out.queued = (await step("avisos", () => svc.enqueueDue(db, cfg, { now }))) || [];
   await step("pendientes", () => admin.enqueueStaleSummary(db, cfg, { now }));
+  out.courtesy = (await step("cortesías", () => require("../admin/courtesy").run(db, cfg, { fetchImpl, now }))) || null;
+  out.labels = (await step("nombres en el panel", () => require("../admin/panelLabels").sync(db, cfg, { fetchImpl }))) || null;
   out.traffic = (await step("tráfico mensual", () => require("../admin/trafficCycle").runMonthlyResets(db, cfg, { fetchImpl, now }))) || [];
   out.offers = (await step("ofertas", () => require("../promo").runRenewalOffers(db, cfg, { now }))) || 0;
   out.expired = (await step("descartar", () => svc.expireStale(db, { now }))) || 0;

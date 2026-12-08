@@ -295,6 +295,7 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
         const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id, ...keepLimits, ...(cu.days ? { days: cu.days } : {}) }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
         sub = out.doc;
         await clients.linkSubscription(db, p.client_id, sub.id);
+        require("../admin/panelLabels").soon(db, cfg, { subId: sub.id, fetchImpl });
         await db.collection("payments").updateOne({ id }, { $set: { delivered_subscription_id: sub.id } });
       }
       if (mode === "replace") await revokeReplaced(db, cfg, p.replaces_subscription_id, sub.id, { fetchImpl });
