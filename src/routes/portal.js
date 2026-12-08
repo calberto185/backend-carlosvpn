@@ -208,8 +208,10 @@ function portalRouter({ db, cfg, fetchImpl }) {
       return res.json({ ok: true });
     }
     const ch = await portal.createChallenge(db, cfg, c, { ip: req.ip, ua: req.get("user-agent") });
-    const sent_to = ch.channel === "email" ? maskEmail(c.email) : c.telegram_username ? `@${mask(c.telegram_username)}` : "Telegram";
-    res.json({ challenge: ch.id, channel: ch.channel, sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
+    // A dónde llegó (enmascarado): «Telegram @pe***, WhatsApp •••777, p***@correo.com».
+    const where = { telegram: () => `Telegram${c.telegram_username ? ` @${mask(c.telegram_username)}` : ""}`, whatsapp: () => `WhatsApp •••${String(c.whatsapp || "").replace(/\D/g, "").slice(-3)}`, email: () => maskEmail(c.email) };
+    const sent_to = (ch.channels || [ch.channel]).map((k) => where[k]()).join(", ");
+    res.json({ challenge: ch.id, channel: ch.channel, channels: ch.channels || [ch.channel], sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
   }));
   r.post("/api/portal/login/mfa", wrap(async (req, res) => {
     if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });

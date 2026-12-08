@@ -167,27 +167,37 @@ function trustedDevice(c, deviceToken, now = Date.now()) {
 }
 
 // Por dónde llega el código de un dispositivo nuevo: Telegram, si no correo (con SMTP), si no ninguno.
-function codeChannel(cfg, c) {
-  if (c.telegram_id) return { channel: "telegram", to: String(c.telegram_id) };
-  if (c.email && smtpReady(cfg)) return { channel: "email", to: String(c.email) };
-  return null;
+// Por dónde puede recibir el código: todos los canales que tenga (Telegram, WhatsApp y correo), así le llega
+// aunque no tenga uno a mano. El primero es el principal (se mantiene por compatibilidad).
+function codeChannels(cfg, c) {
+  const out = [];
+  if (c.telegram_id) out.push({ channel: "telegram", to: String(c.telegram_id) });
+  const wa = String(c.whatsapp || "").replace(/\D/g, "");
+  if (cfg.waBotEnabled && wa.length >= 7) out.push({ channel: "whatsapp", to: wa });
+  if (c.email && smtpReady(cfg)) out.push({ channel: "email", to: String(c.email) });
+  return out;
 }
+const codeChannel = (cfg, c) => codeChannels(cfg, c)[0] || null;
 // Paso 2 (dispositivo nuevo): código por Telegram o correo. No se manda más de uno por minuto.
 async function createChallenge(db, cfg, c, { ip = "", ua = "", now = Date.now() } = {}) {
-  const via = codeChannel(cfg, c);
-  if (!via) throw err("Sin canal para el código", "NO_CHANNEL");
+  const vias = codeChannels(cfg, c);
+  if (!vias.length) throw err("Sin canal para el código", "NO_CHANNEL");
+  const channels = vias.map((v) => v.channel);
   const recent = (await db.collection("portal_challenges").find({ client_id: c.id }).toArray()).filter((x) => now - new Date(x.createdAt).getTime() < CODE_RESEND_MS);
-  if (recent.length) return { id: recent[0].id, resent: false, channel: via.channel };
+  if (recent.length) return { id: recent[0].id, resent: false, channel: channels[0], channels };
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
   const id = rand(18);
   await db.collection("portal_challenges").insertOne({ id, client_id: c.id, code_hash: sha256(`${id}:${code}`), attempts: 0, expires_at: new Date(now + CODE_TTL_MS), ip, ua: String(ua).slice(0, 200), createdAt: new Date(now) });
   const lang = c.lang || cfg.defaultLocale;
-  // Telegram: el bot arma el texto en su idioma (text = solo el código). Correo: el texto completo va aquí.
-  const mail = via.channel === "email" ? msgs.codeEmail(cfg, lang, { code, device: deviceLabel(ua) }) : { subject: "", text: code };
-  await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `pcode|${id}`, kind: "portal_code", k: 0, channel: via.channel, to: via.to, lang,
-    subject: mail.subject, text: mail.text, meta: { device: deviceLabel(ua), challenge: id }, sub_id: null, client_id: c.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
-  emit("outbox", { channel: via.channel });
-  return { id, resent: true, channel: via.channel };
+  // El mismo código por cada canal. Bots (Telegram y WhatsApp): arman el texto en su idioma (text = solo el código).
+  // Correo: el texto completo va aquí.
+  for (const via of vias) {
+    const mail = via.channel === "email" ? msgs.codeEmail(cfg, lang, { code, device: deviceLabel(ua) }) : { subject: "", text: code };
+    await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `pcode|${id}|${via.channel}`, kind: "portal_code", k: 0, channel: via.channel, to: via.to, lang,
+      subject: mail.subject, text: mail.text, meta: { device: deviceLabel(ua), challenge: id }, sub_id: null, client_id: c.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
+    emit("outbox", { channel: via.channel });
+  }
+  return { id, resent: true, channel: channels[0], channels };
 }
 // Comprueba el código. Si es correcto, el dispositivo queda de confianza 90 días y se borra el código de la cola.
 async function verifyChallenge(db, id, code, { ua = "", now = Date.now() } = {}) {
@@ -200,7 +210,7 @@ async function verifyChallenge(db, id, code, { ua = "", now = Date.now() } = {})
     throw Object.assign(err("bad_code", tries >= CODE_ATTEMPTS ? "CODE_EXPIRED" : "BAD_CODE"), { left: CODE_ATTEMPTS - tries });
   }
   await db.collection("portal_challenges").deleteMany({ client_id: ch.client_id });
-  for (const o of await db.collection("outbox").find({ key: `pcode|${id}` }).toArray()) await db.collection("outbox").updateOne({ id: o.id }, { $set: { text: "" } }); // el código no queda guardado
+  for (const o of await db.collection("outbox").find({ kind: "portal_code", "meta.challenge": id }).toArray()) await db.collection("outbox").updateOne({ id: o.id }, { $set: { text: "" } }); // el código no queda guardado (en ningún canal)
   const c = await db.collection("clients").findOne({ id: ch.client_id });
   if (!c || !c.portal) throw err("expired", "CODE_EXPIRED");
   return { client: c, ...(await trustDevice(db, c, { ua, now })) };
@@ -254,7 +264,7 @@ async function changePassword(db, c, current, next) {
 }
 
 module.exports = {
-  loginKeys, keyOf, phoneKey, trustDevice, rand, syncKeys, genPassword, adminSetPassword, disable, summary, unlock, codeChannel, checkPassword, createSetupLink, setupInfo, completeSetup, checkCredentials, trustedDevice, createChallenge, verifyChallenge,
+  loginKeys, keyOf, phoneKey, trustDevice, rand, syncKeys, genPassword, adminSetPassword, disable, summary, unlock, codeChannel, codeChannels, checkPassword, createSetupLink, setupInfo, completeSetup, checkCredentials, trustedDevice, createChallenge, verifyChallenge,
   createSession, clientFromSession, revoke, revokeAll, changePassword, deviceLabel, setPortal, sha256,
   SETUP_TTL_MS, ADMIN_LINK_TTL_MS, CODE_TTL_MS, SESSION_IDLE_MS, SESSION_MAX_MS, DEVICE_TTL_MS, MAX_FAILS, LOCK_MS,
 };

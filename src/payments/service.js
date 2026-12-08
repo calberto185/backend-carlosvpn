@@ -300,7 +300,12 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       }
       if (mode === "replace") await revokeReplaced(db, cfg, p.replaces_subscription_id, sub.id, { fetchImpl });
     }
-    if (client) await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
+    // Al pagar pasa a activo (un bloqueo puesto a mano se respeta); si estaba suspendido, su VPN se reanuda.
+    if (client && client.state !== "bloqueado") {
+      const prev = client.state;
+      await db.collection("clients").updateOne({ id: client.id }, { $set: { state: "activo", pipeline_stage: "activo", updatedAt: new Date() } });
+      if (prev === "suspendido") await require("../admin/clientSessions").applyState(db, cfg, client.id, prev, "activo", { fetchImpl }).catch((e) => console.error("[pago] reactivar:", e.message));
+    }
     // Periodo cubierto (para el comprobante y el aviso). Las renovaciones ya lo guardaron arriba.
     const pp = await getPayment(db, id);
     const per = pp.period || { from: new Date((pp.provisional && pp.provisional.at) || Date.now()).toISOString(), to: sub.expires_at, used_days: 0, carry_days: pp.carryover_days || 0, reason: "new" };

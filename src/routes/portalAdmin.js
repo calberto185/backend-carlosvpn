@@ -6,7 +6,7 @@ const { audit } = require("../lib/audit");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
-function portalAdminRouter({ db, cfg }) {
+function portalAdminRouter({ db, cfg, fetchImpl }) {
   const r = express.Router();
   const requirePerm = makeGuard(db);
   const fail = (res, e) => {
@@ -32,9 +32,29 @@ function portalAdminRouter({ db, cfg }) {
     res.json({ deliveries: await pa.deliveries(db, req.params.id, String(req.query.ids || "").split(",").filter(Boolean).slice(0, 10)) });
   }));
   r.post("/api/clients/:id/portal/logout-all", requirePerm("clients", "update"), wrap(async (req, res) => {
-    try { await pa.revokeSessions(db, cfg, req.params.id); } catch (e) { return fail(res, e); }
+    try { await require("../admin/clientSessions").closeClient(db, req.params.id); } catch (e) { return fail(res, e); }
     await audit(db, req, "portal_admin_logout_all", req.params.id);
     res.json({ ok: true });
+  }));
+  // Sesiones de mivpn: quién está dentro, cerrar una, las de un cliente o las de todos (con efecto inmediato).
+  const cs = require("../admin/clientSessions");
+  r.get("/api/client-sessions", requirePerm("clients", "view"), wrap(async (_req, res) => res.json({ clients: await cs.overview(db) })));
+  r.post("/api/client-sessions/close-all", requirePerm("clients", "update"), wrap(async (req, res) => {
+    if (String((req.body || {}).confirm || "") !== "CERRAR") return res.status(400).json({ error: "Escribe CERRAR para confirmar" });
+    const out = await cs.closeAll(db);
+    await audit(db, req, "portal_admin_logout_everyone", null, out);
+    res.json(out);
+  }));
+  r.get("/api/clients/:id/sessions", requirePerm("clients", "view"), wrap(async (req, res) => res.json({ sessions: await cs.sessions(db, req.params.id) })));
+  r.delete("/api/clients/:id/sessions/:sid", requirePerm("clients", "update"), wrap(async (req, res) => {
+    try { await cs.closeOne(db, req.params.id, req.params.sid); } catch (e) { return fail(res, e); }
+    await audit(db, req, "portal_admin_logout_one", req.params.id);
+    res.json({ ok: true });
+  }));
+  r.post("/api/clients/:id/sessions/close", requirePerm("clients", "update"), wrap(async (req, res) => {
+    let n; try { n = await cs.closeClient(db, req.params.id); } catch (e) { return fail(res, e); }
+    await audit(db, req, "portal_admin_logout_all", req.params.id, { sessions: n });
+    res.json({ closed: n });
   }));
   r.post("/api/clients/:id/portal/unlock", requirePerm("clients", "update"), wrap(async (req, res) => {
     try { await pa.unlock(db, cfg, req.params.id); } catch (e) { return fail(res, e); }

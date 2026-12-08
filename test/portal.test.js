@@ -70,7 +70,7 @@ test("crear contraseña con el enlace del bot, entrar con código por Telegram, 
   // Dispositivo nuevo: contraseña correcta → código por Telegram
   assert.equal((await b.call("/api/portal/login", { method: "POST", body: { login: "juan@test.com", password: "mala-clave-123" } })).status, 401);
   const l = await b.call("/api/portal/login", { method: "POST", body: { login: "@JuanVPN", password: CPW } });
-  assert.ok(l.body.challenge); assert.match(l.body.sent_to, /^@ju\*\*\*n$/);
+  assert.ok(l.body.challenge); assert.equal(l.body.sent_to, "Telegram @ju***n");
   const code = await s.codeFor(111); assert.match(code, /^\d{6}$/);
   const bad = await b.call("/api/portal/verify", { method: "POST", body: { challenge: l.body.challenge, code: code === "000000" ? "111111" : "000000" } });
   assert.equal(bad.status, 401); assert.equal(bad.body.left, 4);

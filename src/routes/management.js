@@ -197,10 +197,18 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.status(201).json({ client: clients.present(c) });
   }));
   r.patch("/api/clients/:id", requirePerm("clients", "update"), wrap(async (req, res) => {
+    const before = await clients.getClient(db, req.params.id);
+    const prevState = before ? before.state : null; // se copia antes de actualizar
     const c = await clients.updateClient(db, req.params.id, req.body || {});
+    // Bloquear / suspender / reactivar: efecto inmediato en su VPN y en sus sesiones de mivpn.
+    let effect = null;
+    if (prevState && prevState !== c.state) {
+      effect = await require("../admin/clientSessions").applyState(db, cfg, c.id, prevState, c.state, { fetchImpl });
+      await audit(db, req, "client_state", c.id, { from: prevState, to: c.state, suspended: effect.suspended.length, resumed: effect.resumed.length, sessions: effect.sessions });
+    }
     await audit(db, req, "client_update", c.id, { fields: Object.keys(req.body || {}) });
     require("../admin/panelLabels").soon(db, cfg, { clientId: c.id, fetchImpl }); // nombre o contacto nuevo → también en el panel
-    res.json({ client: clients.present(c) });
+    res.json({ client: clients.present(c), effect });
   }));
   r.post("/api/panel-labels/sync", requirePerm("settings/servers", "update"), wrap(async (req, res) => {
     const out = await require("../admin/panelLabels").sync(db, cfg, { force: !!(req.body || {}).force, fetchImpl, limit: 2000 });
