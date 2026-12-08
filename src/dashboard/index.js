@@ -99,7 +99,9 @@ async function build(db, cfg, role, { lang = "es", now = Date.now(), user = null
         { label: "dash.s.income", color: "#22c55e", values: s.series.map((m) => m.income) },
         { label: "dash.s.expenses", color: "#ef4444", values: s.series.map((m) => m.expense) }] });
     } else if (id === "subs_kpis" || id === "subs_status" || id === "expiring_list") {
-      const subs = await load("subscriptions");
+      const { isCourtesy } = require("../admin/courtesy");
+      const allSubs = await load("subscriptions");
+      const subs = allSubs.filter((s) => !isCourtesy(s)); // las cortesías no cuentan como clientes de pago
       if (id === "subs_kpis") {
         const ph = subs.map((s) => ({ s, p: phase(cfg, s, now) }));
         const soon = ph.filter((x) => x.p === "active" && ts(x.s.expires_at) - now < 7 * DAY).length;
@@ -107,7 +109,8 @@ async function build(db, cfg, role, { lang = "es", now = Date.now(), user = null
           { label: "dash.k.active", value: ph.filter((x) => x.p === "active").length, tone: "good" },
           { label: "dash.k.expiring7", value: soon, tone: soon ? "warn" : "" },
           { label: "dash.k.grace", value: ph.filter((x) => x.p === "grace").length, tone: "warn" },
-          { label: "dash.k.suspended", value: ph.filter((x) => x.p === "suspended" || x.p === "expired").length, tone: "bad" }] });
+          { label: "dash.k.suspended", value: ph.filter((x) => x.p === "suspended" || x.p === "expired").length, tone: "bad" },
+          { label: "dash.k.courtesy", value: allSubs.filter((s) => isCourtesy(s) && ["active", "grace"].includes(phase(cfg, s, now))).length }] });
       } else if (id === "subs_status") {
         const c = countBy(subs, (s) => phase(cfg, s, now), 10);
         add(id, { kind: "donut", link: "/subscriptions", items: c.map(([k, v]) => ({ label: "dash.ph." + k, value: v, color: COLORS[k] || "#64748b" })) });
@@ -146,7 +149,7 @@ async function build(db, cfg, role, { lang = "es", now = Date.now(), user = null
       const cl = await load("clients");
       if (id === "clients_kpis") {
         const subs = await load("subscriptions");
-        const withSub = new Set(subs.filter((s) => ["active", "grace"].includes(phase(cfg, s, now))).map((s) => s.client_id));
+        const withSub = new Set(subs.filter((s) => !require("../admin/courtesy").isCourtesy(s) && ["active", "grace"].includes(phase(cfg, s, now))).map((s) => s.client_id));
         add(id, { kind: "kpis", link: "/clients", items: [
           { label: "dash.k.clients", value: cl.length },
           { label: "dash.k.new30", value: cl.filter((c) => ts(c.createdAt) >= d30).length, tone: "good" },

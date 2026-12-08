@@ -86,7 +86,11 @@ test("aprovisionar desde plan: cuerpo correcto en el panel y suscripción con la
   const out = await r.json();
   assert.match(out.subscription.url, /^https:\/\/vpn\.carlosvm\.me\/s\/[A-Za-z0-9_-]{20,}$/);
   const created = stub.log.find((l) => l.method === "POST" && l.url === "/api/users").body;
-  assert.match(created.username, /^cv-[0-9a-f]{12}$/);
+  assert.match(created.username, /^cv-cliente-juan-[0-9a-f]{6}$/, "username legible: nombre + sufijo");
+  // Nombre legible también en la descripción y la etiqueta del panel (se envía justo después de crear).
+  await new Promise((r) => setTimeout(r, 150));
+  const patch = stub.log.filter((l) => l.method === "PATCH" && l.url === "/api/users").map((l) => l.body).find((b) => b && b.tag);
+  assert.ok(patch, "se envía descripción + etiqueta"); assert.equal(patch.tag, "PRUEBA"); assert.match(patch.description, /Cliente Juan · Mensual · prueba · #/);
   assert.equal(created.trafficLimitBytes, 100 * 1024 ** 3); assert.equal(created.hwidDeviceLimit, 3);
   assert.deepEqual(created.activeInternalSquads, [sq]); assert.equal(created.email, "juan@x.com");
   const days = (new Date(created.expireAt) - Date.now()) / 864e5; assert.ok(days > 29.9 && days <= 30);

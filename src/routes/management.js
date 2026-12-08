@@ -199,7 +199,13 @@ function managementRouter({ db, cfg, fetchImpl }) {
   r.patch("/api/clients/:id", requirePerm("clients", "update"), wrap(async (req, res) => {
     const c = await clients.updateClient(db, req.params.id, req.body || {});
     await audit(db, req, "client_update", c.id, { fields: Object.keys(req.body || {}) });
+    require("../admin/panelLabels").soon(db, cfg, { clientId: c.id, fetchImpl }); // nombre o contacto nuevo → también en el panel
     res.json({ client: clients.present(c) });
+  }));
+  r.post("/api/panel-labels/sync", requirePerm("settings/servers", "update"), wrap(async (req, res) => {
+    const out = await require("../admin/panelLabels").sync(db, cfg, { force: !!(req.body || {}).force, fetchImpl, limit: 2000 });
+    await audit(db, req, "panel_labels_sync", null, out);
+    res.json(out);
   }));
   const CONFLICT = ["HAS_HISTORY", "HAS_ACTIVE", "HAS_VERIFYING", "ALREADY"];
   // Borrar: «eliminar» solo fichas vacías; con historial, «borrar datos personales» (ver admin/clientErase.js).
@@ -237,6 +243,7 @@ function managementRouter({ db, cfg, fetchImpl }) {
   }));
   r.post("/api/clients/:id/subscriptions/:subId", requirePerm("clients", "update"), wrap(async (req, res) => {
     await clients.linkSubscription(db, req.params.id, req.params.subId);
+    require("../admin/panelLabels").soon(db, cfg, { subId: req.params.subId, fetchImpl });
     await audit(db, req, "client_link_subscription", req.params.id, { subscription: req.params.subId });
     res.json({ ok: true });
   }));

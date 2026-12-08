@@ -336,7 +336,7 @@ function botRouter({ db, cfg, fetchImpl }) {
   r.post("/api/bot/admin/subscriptions/:id/extend", wrap(async (req, res) => {
     const by = staff(req, res); if (!by) return;
     const days = Number((req.body || {}).days);
-    if (![7, 30, 90, 365].includes(days)) return res.status(400).json({ error: "validation", message: "days debe ser 7, 30, 90 o 365" });
+    if (![7, 30, 90, 180, 365].includes(days)) return res.status(400).json({ error: "validation", message: "days debe ser 7, 30, 90, 180 o 365" });
     const sub = await ops.extendSubscription(db, req.params.id, days);
     const sync = await remna.syncExpiry(db, cfg, sub, { reactivated: sub.reactivated, fetchImpl });
     await audit(db, { user: { id: by, role: chan(req) }, ip: req.ip }, "subscription_extend", sub.id, { via: chan(req), days, reactivated: !!sub.reactivated, panel_sync: sync.results });

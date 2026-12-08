@@ -90,9 +90,12 @@ async function audience(db, cfg, camp, { now = Date.now() } = {}) {
   const clients = (await db.collection("clients").find({}).toArray()).filter((c) => !c.erased);
   const subs = await db.collection("subscriptions").find({}).toArray();
   const byClient = new Map(); for (const s of subs) if (s.client_id) { const l = byClient.get(s.client_id) || []; l.push(s); byClient.set(s.client_id, l); }
-  const stats = { matched: 0, optout: 0, unreachable: 0, by_channel: { telegram: 0, whatsapp: 0, email: 0 } }, targets = [];
+  const { isCourtesy } = require("../admin/courtesy");
+  const courtesyClients = new Set(subs.filter((s) => s.status !== "revoked" && isCourtesy(s)).map((s) => s.client_id));
+  const stats = { matched: 0, optout: 0, unreachable: 0, courtesy: 0, by_channel: { telegram: 0, whatsapp: 0, email: 0 } }, targets = [];
   for (const c of clients) {
     if (c.state === "bloqueado") continue;
+    if (courtesyClients.has(c.id)) { stats.courtesy++; continue; } // tú y tus amigos con cortesía: sin promociones
     if (seg.registered_only && !c.registered_at) continue;
     if (seg.countries.length && !seg.countries.includes(String(c.country || "").toUpperCase())) continue;
     if (seg.langs.length && !seg.langs.includes(c.lang || camp.default_lang || "es")) continue;

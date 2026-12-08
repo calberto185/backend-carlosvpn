@@ -19,6 +19,7 @@ function remnaRouter({ db, cfg, fetchImpl }) {
   const r = express.Router();
   const requirePerm = makeGuard(db);
   const opts = { fetchImpl };
+  const adminOnlyHere = (req, res, next) => (req.user && req.user.role === "admin" ? next() : res.status(403).json({ error: "forbidden", message: "Solo un administrador" }));
   const panelOf = (req) => { const id = String(req.query.panel || ""); if (!id) throw Object.assign(new Error("falta ?panel=<id>"), { code: "VALIDATION" }); return id; };
   const sub = async (req, res) => { const s = await ops.getSubscriptionById(db, req.params.id); if (!s) { res.status(404).json({ error: "not_found" }); return null; } return s; };
 
@@ -99,11 +100,18 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     const plan = await db.collection("plans").findOne({ id: b.plan_id });
     const days = b.days == null || b.days === "" ? plan && plan.duration_days : Number(b.days);
     if (!isAdmin && b.reason === "trial" && days > TRIAL_MAX()) return res.status(403).json({ error: "forbidden", message: `Una prueba puede durar hasta ${TRIAL_MAX()} días (más, solo un administrador)` });
+    // «Sin vencimiento» (solo admin y solo cortesía): fecha lejana que se renueva sola, sin avisos (ver admin/courtesy.js).
+    const noExpiry = b.no_expiry === true;
+    if (noExpiry && b.reason !== "courtesy") return bad(res, "«Sin vencimiento» es solo para cortesías");
+    if (noExpiry && !isAdmin) return res.status(403).json({ error: "forbidden", message: "Solo un administrador puede dar acceso sin vencimiento" });
+    if (noExpiry) b.days = require("../admin/courtesy").FAR_DAYS;
     const overrides = { days: b.days ?? null, hwid_limit: b.hwid_limit ?? null, traffic_gb: b.traffic_gb ?? null };
     const meta = { reason: b.reason, note, payment_id: payment ? payment.id : null, by: req.user.email || req.user.id, at: new Date(), overrides };
-    const out = await remna.provisionFromPlan(db, cfg, { plan_id: b.plan_id, label: b.label, language: b.language, email: b.email || (client && client.email) || undefined,
+    const out = await remna.provisionFromPlan(db, cfg, { plan_id: b.plan_id, label: b.label, name_hint: (client && client.name) || b.label, language: b.language, email: b.email || (client && client.email) || undefined,
       telegram_id: b.telegram_id || (client && client.telegram_id) || undefined, days: b.days, hwid_limit: b.hwid_limit, traffic_gb: b.traffic_gb, meta }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
     if (clientId) await clients.linkSubscription(db, clientId, out.doc.id);
+    require("../admin/panelLabels").soon(db, cfg, { subId: out.doc.id, fetchImpl });
+    if (noExpiry) { await db.collection("subscriptions").updateOne({ id: out.doc.id }, { $set: { no_expiry: true } }); out.doc.no_expiry = true; }
     if (payment) await db.collection("payments").updateOne({ id: payment.id }, { $set: { subscription_id: out.doc.id, fulfillment: "done", fulfilled_at: new Date(), fulfillment_error: "", fulfilled_by: "manual" } });
     await audit(db, req, "subscription_provision", out.doc.id, { plan_id: b.plan_id, client_id: clientId, reason: b.reason, payment_id: meta.payment_id, overrides });
     // Regalos dados por el equipo: el admin se entera.
@@ -115,6 +123,13 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     res.status(201).json({ subscription: ops.presentSubscription(out.doc, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) });
   }));
 
+  r.post("/api/subscriptions/:id/no-expiry", requirePerm("subscriptions", "update"), adminOnlyHere, wrap(async (req, res) => {
+    const s = await sub(req, res); if (!s) return;
+    const on = (req.body || {}).on === true;
+    if (on && !require("../admin/courtesy").isCourtesy(s)) return bad(res, "«Sin vencimiento» es solo para cortesías");
+    try { const next = await require("../admin/courtesy").setNoExpiry(db, cfg, s.id, on, opts); await audit(db, req, "subscription_no_expiry", s.id, { on }); res.json({ subscription: ops.presentSubscription(next, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) }); }
+    catch (e) { if (e.code === "VALIDATION") return bad(res, e.message); throw e; }
+  }));
   r.post("/api/subscriptions/:id/reset-traffic", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
     const s = await sub(req, res); if (!s) return;
     const panel_sync = await remna.propagate(db, cfg, s, "reset_traffic", {}, opts);
@@ -133,6 +148,7 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     try { out = await require("../admin/subEdit").editSubscription(db, cfg, req.params.id, b, { by: (req.user && (req.user.name || req.user.email)) || "", fetchImpl }); }
     catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); if (e.code === "NOT_FOUND") return res.status(404).json({ error: "not_found" }); if (e.code === "UPSTREAM") return res.status(502).json({ error: e.message }); throw e; }
     await audit(db, req, "subscription_edit", req.params.id, { changes: out.changes });
+    if (out.changes.length) require("../admin/panelLabels").soon(db, cfg, { subId: req.params.id, fetchImpl });
     let notified = 0;
     if (b.notify !== false && out.changes.length) notified = (await require("../notify/subChange").notifySubChange(db, cfg, out.subscription, "edit", { changes: out.changes }).catch(() => [])).length;
     res.json({ subscription: ops.presentSubscription(out.subscription, { publicBaseUrl: cfg.publicBaseUrl, full: false, cfg }), changes: out.changes, panel_sync: out.panel_sync, notified });

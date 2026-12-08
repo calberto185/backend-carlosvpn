@@ -74,6 +74,7 @@ async function claim(db, cfg, client, { via = "web", fetchImpl, now = Date.now()
     const out = await remna.provisionFromPlan(db, cfg, { plan_id: e.plan.id, days: e.days, label: client.name || "", language: client.lang, email: client.email, telegram_id: client.telegram_id,
       meta: { reason: "trial", note: `Prueba gratis automática (${via})`, by: "autoservicio", at: new Date(now), overrides: { days: e.days } } }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
     await clients.linkSubscription(db, client.id, out.doc.id);
+    require("../admin/panelLabels").soon(db, cfg, { subId: out.doc.id, fetchImpl });
     await col(db).updateOne({ id: rec.id }, { $set: { subscription_id: out.doc.id } });
     if (e.settings.notify_admin) await adminNotify.enqueueAlert(db, cfg, { key: `trial|${rec.id}`, text: `🎁 Prueba gratis (${via}): ${client.name || "—"}${client.telegram_username ? ` @${client.telegram_username}` : ""}${client.email ? ` · ${client.email}` : ""} · ${e.days} días`, subject: "Nueva prueba gratis" }, { now }).catch(() => null);
     return { subscription: out.doc, url: out.url, days: e.days };

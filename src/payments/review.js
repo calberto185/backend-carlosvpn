@@ -123,6 +123,7 @@ async function grant(db, cfg, p, tier, mode, pol, { fetchImpl, now = Date.now() 
   else { input.extra_days = carry; if (mode === "replace") Object.assign(input, remna.customLimits(await ops.getSubscriptionById(db, p.replaces_subscription_id))); }
   const out = await remna.provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
   await clients.linkSubscription(db, p.client_id, out.doc.id);
+  require("../admin/panelLabels").soon(db, cfg, { subId: out.doc.id, fetchImpl });
   await C(db, "payments").updateOne({ id: p.id }, { $set: { delivered_subscription_id: out.doc.id,
     provisional: { state: "active", tier, mode, at, sub_id: out.doc.id, hours: tier === "trial" ? pol.new_hours : null, devices: tier === "trial" ? pol.new_devices : null } } });
   return out.doc;

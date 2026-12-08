@@ -98,7 +98,7 @@ function presentSubscription(s, { publicBaseUrl, full = false, cfg } = {}) {
   const out = {
     id: s.id, label: s.label || "", status: s.status, suspended_reason: s.suspended_reason || null, phase: phase(cfg, s), expires_at: s.expires_at, language: s.language || null,
     plan_id: s.plan_id || null, client_id: s.client_id || null, replaced_by: s.replaced_by || null, panels: (s.accounts || []).map((a) => a.panel_id), createdAt: s.createdAt,
-    token_prefix: String(s.sub_token || "").slice(0, 6), provisional: !!s.provisional, limits: s.limits || null, admin_note: s.admin_note || "", edits: (s.edits || []).slice(0, 10),
+    token_prefix: String(s.sub_token || "").slice(0, 6), provisional: !!s.provisional, no_expiry: !!s.no_expiry, courtesy: !!(s.no_expiry || (s.origin && s.origin.reason === "courtesy")), limits: s.limits || null, admin_note: s.admin_note || "", edits: (s.edits || []).slice(0, 10),
     // Días dados «a cuenta» (se descuentan del próximo pago)
     credit: s.credit ? { days: s.credit.days, from: s.credit.from, at: s.credit.at, by: s.credit.by || "", note: s.credit.note || "" } : null,
     // Alta manual: motivo (venta, prueba, cortesía, compensación, reposición), nota, pago, quién y ajustes sobre el plan.
