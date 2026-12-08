@@ -119,7 +119,23 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     const s = await sub(req, res); if (!s) return;
     const panel_sync = await remna.propagate(db, cfg, s, "reset_traffic", {}, opts);
     await audit(db, req, "subscription_reset_traffic", s.id, { panel_sync });
+    if ((req.body || {}).notify === true && !panel_sync.some((x) => !x.ok && !x.skipped)) {
+      const plan = s.plan_id ? await db.collection("plans").findOne({ id: s.plan_id }) : null;
+      const gb = remna.customLimits(s).traffic_gb ?? (plan && plan.traffic && plan.traffic.mode === "quota" ? plan.traffic.gb : 0);
+      await require("../notify/subChange").notifySubChange(db, cfg, s, "reset", { gb }).catch((e) => console.error("[aviso] tráfico:", e.message));
+    }
     res.json({ panel_sync });
+  }));
+  // Editar: nombre, dispositivos, tráfico (se aplican en el panel VPN y se mantienen al renovar) y nota interna.
+  r.patch("/api/subscriptions/:id/edit", requirePerm("subscriptions", "update"), wrap(async (req, res) => {
+    const b = req.body || {};
+    let out;
+    try { out = await require("../admin/subEdit").editSubscription(db, cfg, req.params.id, b, { by: (req.user && (req.user.name || req.user.email)) || "", fetchImpl }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); if (e.code === "NOT_FOUND") return res.status(404).json({ error: "not_found" }); if (e.code === "UPSTREAM") return res.status(502).json({ error: e.message }); throw e; }
+    await audit(db, req, "subscription_edit", req.params.id, { changes: out.changes });
+    let notified = 0;
+    if (b.notify !== false && out.changes.length) notified = (await require("../notify/subChange").notifySubChange(db, cfg, out.subscription, "edit", { changes: out.changes }).catch(() => [])).length;
+    res.json({ subscription: ops.presentSubscription(out.subscription, { publicBaseUrl: cfg.publicBaseUrl, full: false, cfg }), changes: out.changes, panel_sync: out.panel_sync, notified });
   }));
   r.post("/api/subscriptions/:id/revoke", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
     const s = await sub(req, res); if (!s) return;

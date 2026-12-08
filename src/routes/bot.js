@@ -88,7 +88,8 @@ function botRouter({ db, cfg, fetchImpl }) {
       .map((s) => ({ id: s.id, label: s.label || "", status: s.status, expires_at: s.expires_at, phase: phase(cfg, s), plan_id: s.plan_id || null, plan_name: s.plan_id ? payments.pick(names.get(s.plan_id), lang) : "" }));
     const c = found.client;
     const chat_open = !!(await chats.active(db, c.id)); // el bot añade «Cancelar comunicación con soporte» al teclado
-    res.json({ client: { id: c.id, name: c.name, country: c.country || "", lang: c.lang || "", email: c.email || "", phone: c.phone || "", registered: !!c.registered_at, tc: !!c.tc_accepted_at, state: c.state, chat_open }, subscriptions: subs });
+    const trial = c.registered_at && !subs.length ? (await require("../trial").eligibility(db, c, { via: chan(req) })).ok : false; // el bot muestra «🎁 Prueba gratis»
+    res.json({ client: { id: c.id, name: c.name, country: c.country || "", lang: c.lang || "", email: c.email || "", phone: c.phone || "", registered: !!c.registered_at, tc: !!c.tc_accepted_at, state: c.state, chat_open, trial }, subscriptions: subs });
   }));
 
   // Todos los países (para el registro: el país del cliente NO depende de su número de teléfono). Los que se venden salen marcados.
@@ -532,6 +533,14 @@ function botRouter({ db, cfg, fetchImpl }) {
     const c = to && await db.collection("wa_contacts").findOne({ id: to });
     const last = c && c.last_in ? new Date(c.last_in).getTime() : 0;
     res.json({ open: !!last && Date.now() - last < 23.5 * 3600e3, last_in: last ? new Date(last) : null });
+  }));
+  // Prueba gratis desde el bot.
+  r.post("/api/bot/trial", wrap(async (req, res) => {
+    const b = req.body || {};
+    const found = await payments.findClient(db, { client: who(req, b.telegram_id) });
+    if (!found.client || !found.client.registered_at) return res.status(409).json({ error: "register" });
+    try { const out = await require("../trial").claim(db, cfg, found.client, { via: chan(req), fetchImpl }); await audit(db, req, "trial_claim", out.subscription.id, { source: chan(req) }); res.json({ subscription_id: out.subscription.id, url: out.url, days: out.days }); }
+    catch (e) { if (e.code === "NOT_ELIGIBLE") return res.status(409).json({ error: e.message }); throw e; }
   }));
   // Botón de pánico desde el bot: «el VPN no me funciona».
   r.post("/api/bot/panic", wrap(async (req, res) => {

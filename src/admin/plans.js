@@ -92,7 +92,8 @@ function validatePlan(p, { partial = false } = {}) {
     else if (mode === "quota") {
       const gb = Number(p.traffic.gb);
       if (!Number.isFinite(gb) || gb <= 0 || gb > 100000) throw err("traffic.gb debe ser mayor que 0 con modo quota");
-      out.traffic = { mode, gb };
+      // monthly_reset: el contador vuelve a 0 cada 30 días desde que empezó la suscripción (planes de varios meses).
+      out.traffic = { mode, gb, ...(p.traffic.monthly_reset ? { monthly_reset: true } : {}) };
     } else throw err("traffic.mode debe ser unlimited o quota");
   }
   if (!partial || has("hwid_limit")) {

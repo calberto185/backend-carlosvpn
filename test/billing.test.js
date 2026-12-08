@@ -245,3 +245,79 @@ test("plan con cuota de GB: al renovar (sumar días) el contador de tráfico vue
   assert.equal(s.stub.log.filter((l) => /reset-traffic/.test(JSON.stringify(l))).length, before + 1);
   void user;
 });
+
+test("editar una suscripción: dispositivos y GB en el panel VPN, se guardan como propios y se avisa al cliente por sus canales", async (t) => {
+  const s = await boot(t);
+  const tk = await s.login("admin@test.com");
+  const { id } = await firstSub(s, tk);
+  await s.db.collection("clients").updateOne({ telegram_id: 111 }, { $set: { whatsapp: "+51911222333", email: "juan@test.com" } });
+  s.cfg.waBotEnabled = true;
+  const r = await s.call(`/api/subscriptions/${id}/edit`, { method: "PATCH", token: tk, body: { label: "iPhone de Juan", hwid_limit: 5, traffic_gb: 150, note: "pidió más equipos" } });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.deepEqual(j.changes.map((c) => c.field).sort(), ["devices", "name", "traffic"]);
+  const sub = await s.db.collection("subscriptions").findOne({ id });
+  assert.deepEqual(sub.limits, { hwid_limit: 5, traffic_gb: 150 }); assert.equal(sub.admin_note, "pidió más equipos"); assert.equal(sub.edits.length, 1);
+  const u = [...s.stub.users.values()].find((x) => x.shortUuid === sub.accounts[0].short_uuid);
+  assert.equal(u.hwidDeviceLimit, 5); assert.equal(u.trafficLimitBytes, 150 * 1024 ** 3);
+  const msgs = await s.db.collection("outbox").find({ kind: "notice", sub_id: id }).toArray();
+  assert.deepEqual(msgs.map((m) => m.channel).sort(), ["telegram", "whatsapp"], "por Telegram y WhatsApp (sin SMTP no hay correo)");
+  assert.match(msgs[0].text, /Dispositivos: 3 → 5/); assert.match(msgs[0].text, /Tráfico: ilimitado → 150 GB/); assert.doesNotMatch(msgs[0].text, /pidió/);
+  // Sin aviso
+  await s.call(`/api/subscriptions/${id}/edit`, { method: "PATCH", token: tk, body: { hwid_limit: 4, notify: false } });
+  assert.equal((await s.db.collection("outbox").find({ kind: "notice", sub_id: id }).toArray()).length, 2);
+  assert.equal((await s.call(`/api/subscriptions/${id}/edit`, { method: "PATCH", token: tk, body: { hwid_limit: 500 } })).status, 400);
+  // Extender con aviso
+  await s.call(`/api/subscriptions/${id}/extend`, { method: "POST", token: tk, body: { days: 5, notify: true } });
+  assert.ok((await s.db.collection("outbox").find({ kind: "notice", sub_id: id }).toArray()).some((m) => /sumamos 5 día/.test(m.text)));
+});
+
+test("plan personalizado: precio, días, dispositivos y GB acordados al registrar el pago desde el panel", async (t) => {
+  const s = await boot(t);
+  const tk = await s.login("admin@test.com");
+  const c = await (await s.order({ client: { name: "Juan", telegram_id: 111 } })).json(); // crea al cliente
+  const clientId = (await s.db.collection("payments").findOne({ id: c.order.id })).client_id;
+  const bad = await s.call("/api/payments", { method: "POST", token: tk, body: { client_id: clientId, plan_id: "mensual", country: "PE", method_id: "yape", amount: 25, currency: "XXX" } });
+  assert.equal(bad.status, 400);
+  const r = await s.call("/api/payments", { method: "POST", token: tk, body: { client_id: clientId, plan_id: "mensual", country: "PE", method_id: "yape", amount: 25, currency: "PEN", days: 45, hwid_limit: 4, traffic_gb: 120, already_paid: true } });
+  assert.equal(r.status, 201);
+  const j = await r.json();
+  assert.equal(j.payment.amount, 25); assert.equal(j.payment.currency, "PEN"); assert.equal(j.payment.plan_snapshot.duration_days, 45);
+  const sub = await s.db.collection("subscriptions").findOne({ id: j.payment.subscription_id });
+  const left = new Date(sub.expires_at).getTime() - Date.now();
+  assert.ok(left > 44.9 * DAY && left <= 45 * DAY);
+  assert.deepEqual(sub.limits, { hwid_limit: 4, traffic_gb: 120 });
+  const u = [...s.stub.users.values()].find((x) => x.shortUuid === sub.accounts[0].short_uuid);
+  assert.equal(u.hwidDeviceLimit, 4); assert.equal(u.trafficLimitBytes, 120 * 1024 ** 3);
+});
+
+test("prueba gratis automática: una por cliente / Telegram / WhatsApp / correo, nunca a quien ya compró, tope diario", async (t) => {
+  const s = await boot(t);
+  const trial = require("../src/trial");
+  await plans.createPlan(s.db, { id: "prueba", names: { es: "Prueba" }, price: { amount: 0, currency: "USD" }, duration_days: 3, traffic: { mode: "quota", gb: 5 }, hwid_limit: 1, panel_ids: ["rw1"], active: true, visible: false });
+  const mk = async (id, extra) => { await s.db.collection("clients").insertOne({ id, name: id, registered_at: new Date(), ...extra }); return s.db.collection("clients").findOne({ id }); };
+  const a = await mk("ta", { telegram_id: 7001, email: "a@x.com" });
+  assert.equal((await trial.eligibility(s.db, a, { via: "telegram" })).reason, "disabled");
+  await trial.save(s.db, { enabled: true, plan_id: "prueba", days: 3, daily_cap: 2 });
+  const r = await s.bot("/api/bot/trial", { method: "POST", body: { telegram_id: 7001 } });
+  assert.equal(r.status, 200);
+  const j = await r.json(); assert.equal(j.days, 3); assert.match(j.url, /\/s\//);
+  const sub = await s.db.collection("subscriptions").findOne({ id: j.subscription_id });
+  assert.equal(sub.client_id, "ta"); assert.equal(sub.origin.reason, "trial");
+  const left = new Date(sub.expires_at).getTime() - Date.now(); assert.ok(left > 2.9 * DAY && left <= 3 * DAY);
+  assert.equal((await s.bot("/api/bot/trial", { method: "POST", body: { telegram_id: 7001 } })).status, 409, "segunda vez: no");
+  // Otra ficha con el mismo correo: no
+  const b = await mk("tb", { telegram_id: 7002, email: "A@x.com" });
+  assert.equal((await trial.eligibility(s.db, b, { via: "web" })).reason, "used");
+  // Quien ya pagó: no
+  const c = await mk("tc", { telegram_id: 7003 });
+  await s.db.collection("payments").insertOne({ id: "pp", client_id: "tc", state: "paid" });
+  assert.equal((await trial.eligibility(s.db, c, { via: "telegram" })).reason, "used");
+  // Tope diario (2): la segunda sí, la tercera no
+  const d = await mk("td", { telegram_id: 7004 }), e = await mk("te", { telegram_id: 7005 });
+  s.cfg.adminTelegramIds = ["900001"];
+  await trial.claim(s.db, s.cfg, d, { via: "telegram" });
+  await assert.rejects(trial.claim(s.db, s.cfg, e, { via: "telegram" }), /busy/);
+  assert.ok((await s.db.collection("outbox").find({ kind: "admin_alert" }).toArray()).some((m) => /tope diario/.test(m.text)));
+  const st = await trial.stats(s.db); assert.equal(st.total, 2);
+});

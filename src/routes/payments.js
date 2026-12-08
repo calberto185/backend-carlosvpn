@@ -125,7 +125,18 @@ function paymentsRouter({ db, cfg, fetchImpl }) {
   // El admin registra una orden en nombre de un cliente. Con already_paid:true se confirma al instante (pago recibido fuera del sistema).
   r.post("/api/payments", requirePerm("payments", "create"), wrap(async (req, res) => {
     const b = req.body || {};
-    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note }, { source: "directo", actor: actor(req), fetchImpl });
+    // Precio y ajustes acordados (plan personalizado): opcionales, solo desde el panel.
+    let manual = null;
+    const has = (v) => v !== undefined && v !== null && v !== "";
+    if (has(b.amount) || has(b.days) || has(b.hwid_limit) || has(b.traffic_gb)) {
+      const n = (v, lo, hi, name, int = true) => { const x = Number(v); if (!Number.isFinite(x) || x < lo || x > hi || (int && !Number.isInteger(x))) throw Object.assign(new Error(`${name}: de ${lo} a ${hi}`), { code: "VALIDATION" }); return x; };
+      const cur = String(b.currency || "").toUpperCase();
+      try {
+        manual = { amount: has(b.amount) ? Math.round(n(b.amount, 0.01, 1e6, "Precio", false) * 100) / 100 : null, currency: has(b.amount) ? (require("../admin/plans").CURRENCIES.includes(cur) ? cur : (() => { throw Object.assign(new Error("Moneda inválida"), { code: "VALIDATION" }); })()) : null,
+          days: has(b.days) ? n(b.days, 1, 3650, "Días") : null, hwid_limit: has(b.hwid_limit) ? n(b.hwid_limit, 0, 100, "Dispositivos") : null, traffic_gb: has(b.traffic_gb) ? n(b.traffic_gb, 0, 100000, "GB", false) : null };
+      } catch (e) { return res.status(400).json({ error: "validation", message: e.message }); }
+    }
+    const p = await payments.createOrder(db, cfg, { plan_id: b.plan_id, country: b.country, method_id: b.method_id, client_id: b.client_id, client: b.client, subscription_id: b.subscription_id, renew_mode: b.renew_mode, lang: b.lang, note: b.note }, { source: "directo", actor: actor(req), fetchImpl, manual });
     await audit(db, req, "payment_create", p.id, { method: p.method_id, plan: p.plan_id });
     let out = { payment: p };
     if (b.already_paid === true) {

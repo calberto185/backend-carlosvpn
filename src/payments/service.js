@@ -133,15 +133,19 @@ async function createOrder(db, cfg, input, ctx = {}) {
     if (renew.status === "revoked") throw err("Esa suscripción ya fue revocada");
   }
 
-  const price = !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : await gatewayUsdPrice(db, plan, country);
+  // Precio y ajustes acordados (solo el admin, p. ej. plan personalizado): sustituyen al precio del plan y no llevan descuento.
+  const manual = ctx.manual || null;
+  if (manual && automatic) throw err("El precio acordado solo se usa con métodos manuales (no con pasarelas)");
+  const price = manual && manual.amount ? { amount: manual.amount, currency: manual.currency } : !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : await gatewayUsdPrice(db, plan, country);
   if (!(price.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
   // Descuento: el cupón escrito, uno personal (oferta de renovación) o el de referido en su primera compra; el mayor.
-  const discount = await require("../promo").resolve(db, { code: input.coupon ? String(input.coupon) : "", client: known, plan_id: plan.id, mode, currency: price.currency, amount: money(price.amount) });
+  const discount = manual && manual.amount ? null : await require("../promo").resolve(db, { code: input.coupon ? String(input.coupon) : "", client: known, plan_id: plan.id, mode, currency: price.currency, amount: money(price.amount) });
   const lang = normalize(input.lang) || (known && known.lang) || cfg.defaultLocale;
   const now = new Date();
   const payment = {
     id: crypto.randomUUID(), client_id: known ? known.id : null, plan_id: plan.id,
-    plan_snapshot: { names: plan.names, duration_days: plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
+    plan_snapshot: { names: plan.names, duration_days: (manual && manual.days) || plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
+    ...(manual ? { custom: { amount: !!manual.amount, days: manual.days || null, hwid_limit: manual.hwid_limit ?? null, traffic_gb: manual.traffic_gb ?? null } } : {}),
     country, amount: discount ? discount.amount : money(price.amount), currency: price.currency,
     list_amount: money(price.amount), discount: discount || null,
     method_id: method.id, method_type: method.type,
@@ -259,12 +263,17 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       if (p.keep_reactivated) reactivated = true;
       const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
       if (sync.failed.length) throw new Error(`No se pudo actualizar el panel: ${sync.failed.map((f) => f.error).join("; ").slice(0, 200)}`);
+      // Renovación con ajustes acordados (dispositivos / GB): se aplican a la misma suscripción.
+      if (p.custom && (p.custom.hwid_limit != null || p.custom.traffic_gb != null) && !p.custom_applied) {
+        await require("../admin/subEdit").editSubscription(db, cfg, sub.id, { hwid_limit: p.custom.hwid_limit ?? undefined, traffic_gb: p.custom.traffic_gb ?? undefined }, { by: "pago", fetchImpl });
+        await db.collection("payments").updateOne({ id }, { $set: { custom_applied: true } });
+      }
       // Planes con cuota de GB: renovar = paquete nuevo (el contador de tráfico vuelve a 0). Una sola vez por pago.
       const tr = (p.plan_snapshot && p.plan_snapshot.traffic) || {};
       if (tr.mode === "quota" && !p.traffic_reset_at) {
         const rs = await remna.propagate(db, cfg, sub, "reset_traffic", {}, { fetchImpl });
         if (rs.some((r) => !r.ok && !r.skipped)) console.error("[pagos] no se pudo reiniciar el tráfico:", rs.map((r) => r.error).filter(Boolean).join("; "));
-        else await db.collection("payments").updateOne({ id }, { $set: { traffic_reset_at: new Date() } });
+        else { await db.collection("payments").updateOne({ id }, { $set: { traffic_reset_at: new Date() } }); await require("../admin/trafficCycle").restartCycle(db, sub.id); }
       }
     } else {
       sub = p.delivered_subscription_id ? await ops.getSubscriptionById(db, p.delivered_subscription_id) : null;
@@ -279,7 +288,11 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
         }
         // Renovar con una nueva: hereda los límites propios de la anterior (p. ej. más dispositivos que el plan).
         const keepLimits = mode === "replace" ? remna.customLimits(await ops.getSubscriptionById(db, p.replaces_subscription_id)) : {};
-        const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id, ...keepLimits }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
+        // Ajustes acordados en la orden (plan personalizado) mandan sobre los heredados.
+        const cu = p.custom || {};
+        if (cu.hwid_limit != null) keepLimits.hwid_limit = cu.hwid_limit;
+        if (cu.traffic_gb != null) keepLimits.traffic_gb = cu.traffic_gb;
+        const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id, ...keepLimits, ...(cu.days ? { days: cu.days } : {}) }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
         sub = out.doc;
         await clients.linkSubscription(db, p.client_id, sub.id);
         await db.collection("payments").updateOne({ id }, { $set: { delivered_subscription_id: sub.id } });

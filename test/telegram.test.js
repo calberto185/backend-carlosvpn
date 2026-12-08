@@ -158,7 +158,8 @@ test("el backend exige que quien confirma sea admin y la alerta de pendientes vi
   assert.equal((await s.db.collection("payments").findOne({ id })).state, "verifying");
   const now = Date.now();
   assert.deepEqual(await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now }), [], "recién reportado: aún no es viejo");
-  const later = now + 31 * 60e3;
+  // Ancla a mitad de una hora UTC para que "misma hora" no dependa del reloj al correr el test.
+  const later = Math.floor((now + 31 * 60e3) / 3600e3) * 3600e3 + 3600e3 + 20 * 60e3;
   assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later })).length, 1);
   assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later + 60e3 })).length, 0, "misma hora: no repite");
   assert.equal((await adminSvc.enqueueStaleSummary(s.db, s.cfg, { now: later + 3600e3 })).length, 1, "a la hora siguiente vuelve a avisar");
