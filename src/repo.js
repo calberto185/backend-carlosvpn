@@ -5,6 +5,8 @@ function createRepo(db) {
   return {
     // Ajustes del panel (nombre de la suscripción, enlaces de los botones). Con caché corta.
     getSettings: () => settings.getGeneral(db),
+    // Aviso de servicio activo para el dueño de la suscripción (se muestra en Happ en lugar del anuncio fijo).
+    noticeFor: (sub, cfg) => require("./notices").announceFor(db, cfg, sub),
     async getByToken(token) {
       let sub = await db.collection("subscriptions").findOne({ sub_token: token });
       // Enlace anterior a una regeneración: responde "tu enlace cambió" (sin servidores) en vez de 404,

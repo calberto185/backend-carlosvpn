@@ -82,6 +82,7 @@ async function main() {
   await db.collection("campaigns").createIndex({ id: 1 }, { unique: true });
   await db.collection("outbox").createIndex({ campaign_id: 1 }, { sparse: true });
   require("./campaigns").startCampaignRunner(db, cfg); // campañas programadas
+  require("./notices").startNoticeRunner(db, cfg); // avisos de servicio programados
   await db.collection("finance_entries").createIndex({ id: 1 }, { unique: true });
   await db.collection("finance_entries").createIndex({ date: -1 });
   require("./finance").startFinanceRunner(db); // gastos fijos y tipos de cambio automáticos

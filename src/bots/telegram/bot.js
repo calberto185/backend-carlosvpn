@@ -746,7 +746,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
         else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "portal_access") { if (it.text) await tg.sendMessage(it.to, it.text, { rows: it.url ? [[{ text: t(L, "webBtnOpen"), url: it.url }]] : undefined }); } // datos de la cuenta web enviados por el admin (vacío = ya caducó)
-        else if (it.kind === "plain") await tg.sendMessage(it.to, it.text); // prueba desde el panel
+        else if (it.kind === "plain" || it.kind === "notice") await tg.sendMessage(it.to, it.text); // prueba desde el panel / aviso de servicio (mantenimiento…)
         else if (it.kind === "promo") await tg.sendMessage(it.to, it.text, { rows: it.meta && it.meta.test ? undefined : [[btn(t(L, "promoOffBtn"), "mk:off")]] }); // campaña
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
