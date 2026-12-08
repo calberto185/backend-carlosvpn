@@ -37,6 +37,19 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.json({ plan: p });
   }));
 
+  r.get("/api/plans/:id/usage", requirePerm("settings/plans", "view"), wrap(async (req, res) => res.json(await plans.planUsage(db, req.params.id))));
+  r.delete("/api/plans/:id", requirePerm("settings/plans", "delete"), wrap(async (req, res) => {
+    try {
+      const u = await plans.deletePlan(db, req.params.id);
+      await audit(db, req, "plan_delete", req.params.id, { paid_payments: u.paid_payments });
+      res.json({ ok: true });
+    } catch (e) {
+      if (e.code === "NOT_FOUND") return res.status(404).json({ error: "not_found" });
+      if (e.code === "IN_USE") return res.status(409).json({ error: "in_use", message: e.message, usage: e.usage });
+      throw e;
+    }
+  }));
+
   // --- Paneles (servidores). Alta/edición solo admin: manejan secretos que dan control sobre los paneles VPN. ---
   r.get("/api/panels", requirePerm("settings/servers", "view"), wrap(async (_req, res) => {
     res.json({ panels: (await ops.listPanels(db)).map(remna.publicPanel), providers: remna.PROVIDERS_META });

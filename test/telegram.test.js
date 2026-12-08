@@ -602,3 +602,18 @@ test("botón de pánico en el bot: avisa al admin al instante, diagnostica la cu
   assert.match(s.last().text, /Ya tenemos tu reporte/);
   assert.equal((await s.db.collection("panic_reports").find({}).toArray()).length, 1);
 });
+
+test("botón «Menú» de Telegram: comandos y descripción en cada idioma; /sos y /buy funcionan como los botones", async (t) => {
+  const { setupMenu } = require("../src/bots/telegram/menu");
+  const calls = [];
+  const r = await setupMenu({ call: async (m, p) => { calls.push([m, p]); return true; } }, { brand: "Carlos VPN", defaultLang: "ru" });
+  assert.equal(r.failed, 0);
+  assert.ok(calls.some(([m, p]) => m === "setChatMenuButton" && p.menu_button.type === "commands"));
+  const ru = calls.find(([m, p]) => m === "setMyCommands" && !p.language_code)[1];
+  assert.ok(ru.commands.some((c) => c.command === "sos" && /не работает/.test(c.description)), "por defecto en ruso");
+  assert.ok(calls.some(([m, p]) => m === "setMyCommands" && p.language_code === "es" && p.commands.some((c) => c.command === "buy")));
+  assert.match(calls.find(([m, p]) => m === "setMyDescription" && p.language_code === "es")[1].description, /Carlos VPN/);
+  const s = await boot(t);
+  await s.say("/sos"); assert.ok(s.buttons().includes("pn:nothing"), "/sos abre el botón de pánico");
+  await s.say("/buy"); assert.ok(s.buttons().some((b) => b.startsWith("p:")), "/buy muestra los planes");
+});

@@ -70,6 +70,9 @@ async function main() {
     cur = { key, tg, bot, gen: my };
     console.log(`[bot] @${me.username} en marcha (token del ${conf.source === "panel" ? "panel" : ".env"})`);
     report({ status: "connected", source: conf.source, me: { id: me.id, username: me.username, name: me.first_name } });
+    // Botón «Menú» y textos del perfil del bot (en segundo plano; si falla no detiene el bot).
+    require("./menu").setupMenu(tg, { brand: brandCfg.brandName, defaultLang: norm(env.DEFAULT_LOCALE) || "ru" })
+      .then((r) => console.log(`[bot] menú y descripción: ${r.ok} ok, ${r.failed} con error`)).catch(() => {});
     run();
   }
   let starting = Promise.resolve();
