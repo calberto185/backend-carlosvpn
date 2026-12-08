@@ -5,12 +5,12 @@ const { EventEmitter } = require("events");
 
 const bus = new EventEmitter();
 bus.setMaxListeners(0);
-const TYPES = new Set(["panic", "message", "conversation", "outbox", "payment", "wa_config", "wa_cmd", "wa_state", "wa_inbound", "tg_config", "tg_cmd", "tg_state", "monitor"]); // wa_*: bot de WhatsApp
+const TYPES = new Set(["panic", "message", "conversation", "outbox", "payment", "wa_config", "wa_cmd", "wa_state", "wa_inbound", "tg_config", "tg_cmd", "tg_state", "monitor", "session"]); // session: cerrar sesiones de mivpn al instante // wa_*: bot de WhatsApp
 
 function emit(type, data = {}) {
   if (!TYPES.has(type)) throw new Error(`evento desconocido: ${type}`);
   const ev = { type, at: Date.now() };
-  for (const k of ["client_id", "conversation_id", "message_id", "payment_id", "direction", "action", "channel", "cmd", "status"]) if (data[k] != null) ev[k] = String(data[k]);
+  for (const k of ["client_id", "conversation_id", "message_id", "payment_id", "direction", "action", "channel", "cmd", "status", "ref"]) if (data[k] != null) ev[k] = String(data[k]);
   setImmediate(() => bus.emit("event", ev)); // nunca bloquea ni rompe la petición que lo genera
 }
 module.exports = { bus, emit, TYPES };

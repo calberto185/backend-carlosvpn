@@ -63,7 +63,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(messagesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(unsubRouter({ db, cfg })); // antes del área de clientes (sin sesión ni CSRF: lo protege el token del enlace)
     app.use(portalRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
-    app.use(portalAdminRouter({ db, cfg }));
+    app.use(portalAdminRouter({ db, cfg, fetchImpl }));
     app.use(shopRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(shopAdminRouter({ db, cfg }));
     app.use(whatsappAdminRouter({ db, cfg }));

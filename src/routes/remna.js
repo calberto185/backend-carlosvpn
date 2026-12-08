@@ -130,6 +130,14 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     try { const next = await require("../admin/courtesy").setNoExpiry(db, cfg, s.id, on, opts); await audit(db, req, "subscription_no_expiry", s.id, { on }); res.json({ subscription: ops.presentSubscription(next, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) }); }
     catch (e) { if (e.code === "VALIDATION") return bad(res, e.message); throw e; }
   }));
+  // Corrige el vencimiento en los paneles para que coincida con el del sistema (+ días de gracia).
+  r.post("/api/subscriptions/:id/sync-expiry", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
+    const s = await sub(req, res); if (!s) return;
+    if (s.status === "revoked") return bad(res, "Esta suscripción está revocada");
+    const out = await remna.syncExpiry(db, cfg, s, opts);
+    await audit(db, req, "subscription_sync_expiry", s.id, { panel_sync: out.results });
+    res.json({ panel_sync: out.results, failed: out.failed.length });
+  }));
   r.post("/api/subscriptions/:id/reset-traffic", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
     const s = await sub(req, res); if (!s) return;
     const panel_sync = await remna.propagate(db, cfg, s, "reset_traffic", {}, opts);

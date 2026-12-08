@@ -391,6 +391,10 @@ async function liveSubscriptions(db, cfg, { fetchImpl, fresh = false } = {}) {
       sub_opened_at: last("sub_opened_at"),
       user_agent: (found.find((a) => a.sub_opened_at === last("sub_opened_at")) || {}).user_agent || null,
       last_node: (found.find((a) => a.online_at === last("online_at")) || {}).last_node || null,
+      // Vencimiento en el panel (Remnawave «Expiry date») = el nuestro + días de gracia. Si no cuadra (>1 h), se avisa.
+      panel_expire_at: found.map((a) => a.expire_at).filter(Boolean).sort()[0] || null,
+      panel_expire_expected: s.expires_at ? panelExpiry(cfg, s.expires_at, s) : null,
+      expire_mismatch: s.status !== "revoked" && !!s.expires_at && found.some((a) => a.expire_at && Math.abs(new Date(a.expire_at).getTime() - new Date(panelExpiry(cfg, s.expires_at, s)).getTime()) > 3600e3),
     };
   }
   const value = { at: new Date().toISOString(), panels, subs: out };

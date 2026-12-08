@@ -92,6 +92,11 @@ function attachRealtime(server, { db, cfg }) {
     for (const ws of wss.clients) {
       if (ws.readyState !== ws.OPEN) continue;
       const w = ws.who;
+      // El panel cerró la sesión del cliente: su pestaña abierta vuelve al inicio de sesión al instante.
+      if (ev.type === "session") {
+        if (w.kind === "client" && ev.client_id === w.client_id && (!ev.ref || portal.sha256(w.token).slice(0, 16) === ev.ref)) ws.close(4001, "session");
+        continue;
+      }
       const ok = w.kind === "service" ? SERVICE_TYPES.has(ev.type)
         : w.kind === "client" ? CLIENT_TYPES.has(ev.type) && ev.client_id === w.client_id // el cliente solo se entera de lo suyo
         : ev.type === "payment" ? w.canPayments
