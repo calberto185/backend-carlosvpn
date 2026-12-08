@@ -59,6 +59,7 @@ async function clientStatus(db, cfg, client, { lang = "es", live = true, fetchIm
   })));
   const pays = (await payments.listPayments(db, { client_id: client.id, limit: 5 })).map((p) => ({
     id: p.id, state: p.state_effective || p.state, amount: p.amount, currency: p.currency, plan_id: p.plan_id, createdAt: p.createdAt,
+    days: (p.plan_snapshot && p.plan_snapshot.duration_days) || null, period: p.period && p.period.from ? { from: p.period.from, to: p.period.to } : null,
   }));
   return {
     client: { id: client.id, name: client.name, telegram_id: client.telegram_id || null, telegram_username: client.telegram_username || "", country: client.country || "", lang: client.lang || "",

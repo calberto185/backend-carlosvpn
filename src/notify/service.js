@@ -27,16 +27,47 @@ function dueOffset(cfg, sub, now = Date.now()) {
   return best ? best.k : null;
 }
 
-function message(cfg, sub, client, k, now = Date.now()) {
+// Zona horaria del cliente: la que guardó; si no, la de su país; si no, la del servicio.
+const TZ_BY_COUNTRY = { RU: "Europe/Moscow", BY: "Europe/Minsk", KZ: "Asia/Almaty", UA: "Europe/Kyiv", PE: "America/Lima", MX: "America/Mexico_City", CO: "America/Bogota", AR: "America/Argentina/Buenos_Aires",
+  CL: "America/Santiago", BO: "America/La_Paz", EC: "America/Guayaquil", VE: "America/Caracas", ES: "Europe/Madrid", US: "America/New_York", BR: "America/Sao_Paulo", UY: "America/Montevideo", PY: "America/Asuncion" };
+const validTz = (tz) => { try { if (!tz) return null; new Intl.DateTimeFormat("en", { timeZone: tz }); return tz; } catch { return null; } };
+const tzOf = (cfg, c) => validTz(c.timezone) || TZ_BY_COUNTRY[String(c.country || "").toUpperCase()] || validTz(cfg.defaultTimezone) || "America/Lima";
+const localHour = (tz, now) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(now)));
+// Horario para avisar (hora local del cliente): por defecto de 9:00 a 21:00. NOTIFY_HOURS=8-22 en .env lo cambia.
+function inHours(cfg, tz, now) {
+  const [a, b] = String(cfg.notifyHours || "9-21").split("-").map(Number);
+  const h = localHour(tz, now);
+  return Number.isInteger(a) && Number.isInteger(b) ? h >= a && h < b : true;
+}
+const LOC = { es: "es-PE", en: "en-GB", ru: "ru-RU", zh: "zh-CN", ar: "ar", hi: "hi-IN", bn: "bn-BD" };
+const fday = (ms, tz, lang) => { try { return new Date(ms).toLocaleDateString(LOC[lang] || lang, { timeZone: tz, day: "numeric", month: "short", year: "numeric" }); } catch { return day(ms); } };
+
+function message(cfg, sub, client, k, now = Date.now(), { planDays = 0, tz = "UTC" } = {}) {
   const exp = new Date(sub.expires_at).getTime();
   const lang = normalize(client.lang) || normalize(sub.language) || cfg.defaultLocale;
   const grace = Math.round(graceMs(cfg) / DAY);
   const kind = k > 0 ? "pre" : (-k >= grace ? "final" : "post");
-  const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName, label: sub.label || client.name || "VPN", date: day(exp), until: day(exp + graceMs(cfg)), n: Math.max(0, Math.ceil((exp - now) / DAY)) };
-  return { lang, ...render(lang, kind, vars, cfg.renewUrl || cfg.supportUrl) };
+  const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName, label: sub.label || client.name || "VPN", date: fday(exp, tz, lang), until: fday(exp + graceMs(cfg), tz, lang), n: Math.max(0, Math.ceil((exp - now) / DAY)) };
+  // Enlace directo para renovar esta suscripción en mivpn (ya elige el plan y «sumar días»); si no hay mivpn, el de .env.
+  const portal = String(cfg.portalUrl || "").replace(/\/+$/, "");
+  const renew = portal ? `${portal}/comprar?plan=${encodeURIComponent(sub.plan_id || "")}&renew=${encodeURIComponent(sub.id)}` : cfg.renewUrl || cfg.supportUrl;
+  const out = render(lang, kind, vars, renew);
+  // Qué cubrirá el pago si renueva ahora (misma regla que al confirmar: no hay sorpresas después).
+  if (planDays) {
+    const cov = require("../payments/period").coverage(cfg, sub, planDays, now);
+    out.text += renderText(lang, "coverNote", { from: fday(new Date(cov.from).getTime(), tz, lang), to: fday(new Date(cov.to).getTime(), tz, lang), days: planDays });
+  }
+  return { lang, kind, renew, ...out };
 }
 
-const contacts = (c) => [["telegram", c.telegram_id], ["whatsapp", c.whatsapp], ["email", c.email]].filter(([, v]) => v);
+// Por dónde avisar: su canal preferido (o el primero que tenga). El día que vence y el último día de gracia, por todos.
+function channelsFor(cfg, c, kind, k) {
+  const digits = String(c.whatsapp || "").replace(/\D/g, "");
+  const reach = [["telegram", c.telegram_id ? String(c.telegram_id) : null], ["whatsapp", cfg.waBotEnabled !== false && digits.length >= 7 ? c.whatsapp : null], ["email", /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(c.email || "")) ? c.email : null]].filter(([, v]) => v);
+  if (cfg.expiryChannels === "all" || kind === "final" || k === 0) return reach;
+  const pref = reach.find(([ch]) => ch === c.preferred_channel);
+  return pref ? [pref] : reach.slice(0, 1);
+}
 
 async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
   const maxK = Math.max(0, ...(cfg.notifyDays || [0])), span = (maxK + 2) * DAY, back = graceMs(cfg) + 3 * DAY;
@@ -48,9 +79,21 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
     if (k === null) continue;
     const client = await db.collection("clients").findOne({ id: sub.client_id });
     if (!client || client.state === "bloqueado") continue;
-    const msg = message(cfg, sub, client, k, now);
+    const tz = tzOf(cfg, client);
+    if (!inHours(cfg, tz, now)) continue; // de madrugada no: se envía en la próxima vuelta dentro de su horario
+    const plan = sub.plan_id ? await db.collection("plans").findOne({ id: sub.plan_id }) : null;
+    const msg = message(cfg, sub, client, k, now, { planDays: (plan && plan.duration_days) || 0, tz });
     const base = `${sub.id}|${sub.expires_at}|${k}`;
-    for (const [channel, to] of contacts(client)) {
+    // Push del navegador (si activó las notificaciones en mivpn): una vez por aviso.
+    try {
+      const pkey = `${base}|push`;
+      if (!(await db.collection("outbox").findOne({ key: pkey })) && (await db.collection("push_subs").findOne({ client_id: client.id }))) {
+        await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: pkey, kind: "expiry", k, channel: "push", to: client.id, lang: msg.lang, subject: msg.subject, text: msg.text, sub_id: sub.id, client_id: client.id, state: "sent", attempts: 1, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
+        const title = msg.subject || cfg.brandName;
+        setImmediate(() => require("./push").sendToClient(db, cfg, client.id, { title, body: msg.text.slice(0, 500), url: msg.renew && msg.renew.startsWith("http") ? msg.renew : "/", tag: `exp${sub.id.slice(0, 8)}` }).catch((e) => console.error("[push] vencimiento:", e.message)));
+      }
+    } catch (e) { if (e && e.code !== 11000) console.error("[push] vencimiento:", e.message); }
+    for (const [channel, to] of channelsFor(cfg, client, msg.kind, k)) {
       const key = `${base}|${channel}`;
       if (await db.collection("outbox").findOne({ key })) continue;
       const doc = { id: crypto.randomUUID(), key, kind: "expiry", k, channel, to: String(to), lang: msg.lang, subject: msg.subject, text: msg.text, sub_id: sub.id, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };

@@ -270,7 +270,9 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
           carry = left > 0 ? Math.min(Math.ceil(left / 864e5), 3650) : 0;
           await db.collection("payments").updateOne({ id }, { $set: { carryover_days: carry } });
         }
-        const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
+        // Renovar con una nueva: hereda los límites propios de la anterior (p. ej. más dispositivos que el plan).
+        const keepLimits = mode === "replace" ? remna.customLimits(await ops.getSubscriptionById(db, p.replaces_subscription_id)) : {};
+        const out = await remna.provisionFromPlan(db, cfg, { extra_days: carry, plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id, ...keepLimits }, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
         sub = out.doc;
         await clients.linkSubscription(db, p.client_id, sub.id);
         await db.collection("payments").updateOne({ id }, { $set: { delivered_subscription_id: sub.id } });

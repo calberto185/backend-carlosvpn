@@ -18,7 +18,7 @@ const PORTAL_PATH = "/api/portal/ws";
 const PING_MS = 30e3;          // latido: un socket que no responde se cierra
 const RECHECK_MS = 60e3;       // se revalida la sesión y el permiso (cierre de sesión, rol cambiado)
 const MAX_PER_USER = 10;
-const USER_TYPES = new Set(["message", "conversation"]);
+const USER_TYPES = new Set(["panic", "message", "conversation"]);
 const CLIENT_TYPES = new Set(["message", "conversation", "payment"]);
 const SERVICE_TYPES = new Set(["outbox", "wa_cmd", "wa_config", "wa_inbound", "tg_config", "tg_cmd"]); // los bots: cola de avisos y órdenes al bot de WhatsApp
 

@@ -94,6 +94,7 @@ test("con una suscripción previa ofrece mantener / reemplazar / adicional y man
   await s.call(`/api/payments/${id1}/confirm`, { method: "POST", token: await s.adm() });
   await buy(); assert.deepEqual(s.buttons().filter((b) => b.startsWith("r:")), ["r:keep", "r:replace", "r:new"]);
   await s.tap("r:keep"); // una sola suscripción: no pregunta cuál
+  assert.match(s.last().text, /📅 Este pago cubre: \d{4}-\d{2}-\d{2} → \d{4}-\d{2}-\d{2} \(30 días\)/, "antes de pagar dice qué periodo cubre");
   const keep = (await s.db.collection("payments").find({}).toArray())[1];
   assert.equal(keep.renew_mode, "keep"); assert.ok(keep.subscription_id);
   await buy(); await s.tap("r:replace");
@@ -229,7 +230,7 @@ test("cliente con VPN: teclado completo, Mi VPN, Mis pagos, Config y QR; el admi
   await s.say("💰 Mis pagos"); assert.match(s.last().text, /🔎/); assert.match(s.last().text, /18 PEN/);
   await s.call(`/api/payments/${id}/confirm`, { method: "POST", token: await s.adm() });
   await s.say("/start");
-  assert.deepEqual(s.last().keyboard, [["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma", "🔐 Acceso web"], ["🎁 Invita y gana"]], "con VPN: menú completo");
+  assert.deepEqual(s.last().keyboard, [["🚨 No funciona el VPN"], ["📲 Config y QR", "📊 Mi VPN"], ["🔄 Renovar", "⚙️ Gestionar"], ["💰 Mis pagos", "🆘 Soporte"], ["🌍 Idioma", "🔐 Acceso web"], ["🎁 Invita y gana"]], "con VPN: menú completo");
   await s.say("📊 Mi VPN"); assert.match(s.last().text, /Estado: activa/); assert.match(s.last().text, /quedan \d+ días/);
   await s.say("📲 Config y QR"); assert.ok(s.last().photo, "una sola suscripción: manda enlace + QR directo"); assert.match(s.last().text, /\/s\//);
   await s.say("⚙️ Gestionar"); assert.deepEqual(s.buttons(), ["m:buy", "m:cfg", "m:help"]);
@@ -569,4 +570,35 @@ test("bot: preguntas frecuentes en Soporte y respuestas rápidas del admin con /
   assert.equal(sent.text, `Hola ${c.name}, ¿en qué te ayudo?`);
   assert.equal((await s.call("/api/shop/faq?lang=ru")).status, 200);
   assert.match((await (await s.call("/api/shop/faq?lang=ru")).json()).faq[0].q, /Как подключиться/);
+});
+
+test("registro por el bot: acepta términos al confirmar y puede no querer ofertas", async (t) => {
+  const s = await boot(t, {}, { register: false });
+  await s.say("/start"); await s.say("📝 Crear cuenta"); await s.tap("rg:name"); await s.tap("rg:cy:PE");
+  await s.say("pedro@test.com");
+  await s.say("", { contact: { phone_number: "51911111111" } });
+  assert.match(s.last().text, /Revisa tus datos/); assert.match(s.last().text, /Términos del servicio/); assert.match(s.last().text, /ofertas/);
+  assert.ok(s.buttons().includes("rg:mk"), "botón de ofertas en el resumen");
+  await s.tap("rg:mk"); assert.ok(s.last().rows.flat().some((b) => /Recibir ofertas: No/.test(b.text)));
+  await s.tap("rg:ok");
+  const c = await s.db.collection("clients").findOne({ email: "pedro@test.com" });
+  assert.ok(c.terms_accepted_at); assert.equal(c.terms_via, "telegram"); assert.equal(c.marketing_opt_out, true);
+});
+
+test("botón de pánico en el bot: avisa al admin al instante, diagnostica la cuenta y no duplica", async (t) => {
+  const s = await boot(t, {}, { admins: ["900001"] });
+  await s.say("/start");
+  const c = await s.db.collection("clients").findOne({ telegram_id: 111 });
+  await s.db.collection("subscriptions").insertOne({ id: "sp1", client_id: c.id, status: "active", expires_at: new Date(Date.now() - 30 * 864e5).toISOString(), sub_token: "tokp", accounts: [] });
+  await s.say("🚨 No funciona el VPN");
+  assert.ok(s.buttons().includes("pn:nothing"));
+  await s.tap("pn:nothing");
+  assert.match(s.last().text, /Recibimos tu reporte/); assert.match(s.last().text, /vencida/, "diagnóstico: suscripción vencida");
+  const r = await s.db.collection("panic_reports").find({}).toArray();
+  assert.equal(r.length, 1); assert.equal(r[0].diagnosis, "expired"); assert.equal(r[0].via, "telegram");
+  const al = await s.db.collection("outbox").findOne({ kind: "admin_alert", to: "900001" });
+  assert.match(al.text, /VPN NO FUNCIONA/); assert.match(al.text, /vencida/);
+  await s.tap("pn:slow");
+  assert.match(s.last().text, /Ya tenemos tu reporte/);
+  assert.equal((await s.db.collection("panic_reports").find({}).toArray()).length, 1);
 });

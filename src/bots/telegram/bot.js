@@ -5,7 +5,7 @@ const { t, norm, LANGS } = require("./strings");
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
 const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
-const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web", "kb_invite"];
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web", "kb_invite", "kb_panic"];
 // Teclado del admin mientras conversa con un cliente (siempre en español, como el resto del modo admin).
 const ADM_CLOSE = "❌ Cerrar comunicación con cliente", ADM_HIST = "📜 Historial de la conversación";
 const ADMIN_CHAT_KB = [[ADM_CLOSE], [ADM_HIST]];
@@ -74,7 +74,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     const b = (k) => t(L, k);
     const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
       : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web"), b("kb_invite")]]
-      : [[b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")], [b("kb_invite")]];
+      : [[b("kb_panic")], [b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")], [b("kb_invite")]];
     if (admin) rows.push([b("kb_admin")]);
     if (p.chatOpen) rows.unshift([b("kb_endchat")]); // en conversación con soporte: puede cancelarla desde su teclado
     return rows;
@@ -135,12 +135,16 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     s.step = "reg_confirm";
     const list = await allCountries(), c = list.find((x) => x.code === s.reg.country), N = t(s.lang, "none");
     await tg.sendMessage(chat, t(s.lang, "regSaved"), { removeKeyboard: true });
-    return send(chat, t(s.lang, "regSummary", { name: s.reg.name, country: c ? `${flag(c.code)} ${c.name}` : s.reg.country, email: s.reg.email || N, phone: s.reg.phone || N }), [[btn(t(s.lang, "confirm"), "rg:ok"), btn(t(s.lang, "redo"), "rg:redo")]]);
+    // Consentimiento: términos y privacidad (enlaces) al confirmar; las ofertas son opcionales (botón que alterna).
+    if (s.reg.marketing === undefined) s.reg.marketing = true;
+    const terms = cfg.termsUrl ? `\n${cfg.termsUrl}?lang=${s.lang}${/\/legal\/terms\/?$/.test(cfg.termsUrl) ? `\n${cfg.termsUrl.replace(/\/legal\/terms\/?$/, "/legal/privacy")}?lang=${s.lang}` : ""}` : "";
+    const txt = `${t(s.lang, "regSummary", { name: s.reg.name, country: c ? `${flag(c.code)} ${c.name}` : s.reg.country, email: s.reg.email || N, phone: s.reg.phone || N })}\n\n${t(s.lang, "mkHint")}\n\n${t(s.lang, "regTerms")}${terms}`;
+    return send(chat, txt, [[btn(t(s.lang, "confirm"), "rg:ok"), btn(t(s.lang, "redo"), "rg:redo")], [btn(t(s.lang, s.reg.marketing ? "mkYes" : "mkNo"), "rg:mk")]]);
   }
   async function regFinish(chat, s, from) {
     const r = s.reg, after = s.afterReg;
     try {
-      await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true, ref: s.refCode || undefined });
+      await api.register({ telegram_id: from.id, telegram_username: from.username || "", name: r.name, country: r.country, email: r.email || "", phone: r.phone || "", lang: s.lang, tc: true, marketing: r.marketing !== false, ref: s.refCode || undefined });
       delete s.refCode;
     } catch (e) {
       // Ese correo ya es de otro cliente: se pide otro (o seguir sin correo) y se vuelve al resumen.
@@ -410,6 +414,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       case "kb_endchat": { const r = await api.clientChatClose(from.id).catch(() => ({ closed: false })); return menu(chat, s, from, t(s.lang, r.closed ? "chatEnded" : "chatNone")); }
       case "kb_admin": return adminMenu(chat, s, from);
       case "kb_invite": return inviteScreen(chat, s, from);
+      case "kb_panic": return send(chat, t(s.lang, "panicAsk"), [["nothing"], ["one_server"], ["slow"], ["drops"], ["app"]].map(([k]) => [btn(t(s.lang, `pk_${k}`), `pn:${k}`)]));
     }
   }
 
@@ -452,6 +457,12 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     s.orderId = order.id; s.step = null;
     const L = s.lang, lines = [t(L, "stepPay"), "", t(L, "payStep1", { amount: money({ amount: order.amount, currency: order.currency }), method: order.method.name })];
     if (order.discount) lines.push(t(L, "discountLine", { off: money({ amount: order.discount.off, currency: order.currency }), why: t(L, `why_${order.discount.origin}`) }));
+    // Qué periodo cubre este pago (antes de pagar, como en la web).
+    if (order.coverage && order.coverage.from) {
+      lines.push(t(L, "coverLine", { from: day(order.coverage.from), to: day(order.coverage.to), days: order.duration_days || Math.round((new Date(order.coverage.to) - new Date(order.coverage.from)) / 864e5) }));
+      if (order.coverage.used_days > 0) lines.push(t(L, "coverUsed", { n: order.coverage.used_days }));
+      else if (order.coverage.reason === "suspended") lines.push(t(L, "coverSusp"));
+    }
     for (const [k, v] of Object.entries(order.method.details || {})) if (v) lines.push(`   ${k}: ${v}`);
     if (order.method.instructions) lines.push("", order.method.instructions);
     lines.push("", order.automatic && order.payment_url ? "" : t(L, "payStep2"));
@@ -546,7 +557,13 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         if (a === "skip" && s.reg && s.step === "reg_email") { s.reg.email = ""; if (s.reg.fixEmail) { s.reg.fixEmail = false; return regSummary(chat, s); } return askPhone(chat, s); }
         if (a === "redo") return startReg(chat, s, from);
         if (a === "ok" && s.reg && s.step === "reg_confirm") return regFinish(chat, s, from);
+        if (a === "mk" && s.reg && s.step === "reg_confirm") { s.reg.marketing = s.reg.marketing === false; return regSummary(chat, s); }
         return menu(chat, s, from);
+      }
+      case "pn": { // botón de pánico: «el VPN no me funciona»
+        let r;
+        try { r = await api.panic({ telegram_id: from.id, kind: v }); } catch (e) { console.error("[bot] pánico:", e.message); return send(chat, t(L, "error")); }
+        return send(chat, `${t(L, r.duplicate ? "panicDup" : "panicSent")}\n\n${t(L, `dg_${r.diagnosis}`)}`, r.diagnosis === "expired" || r.diagnosis === "no_sub" || r.diagnosis === "traffic" ? [[btn(t(L, "kb_renew"), "m:buy")]] : undefined);
       }
       case "mk": { // «No recibir más promociones»
         try { await api.marketingOptOut(from.id); } catch (e) { console.error("[bot] baja de promociones:", e.message); return send(chat, t(L, "error")); }

@@ -226,11 +226,23 @@ async function provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl }) {
     id: crypto.randomUUID(), sub_token: generateSubToken(), label: input.label || "", status: "active",
     language: input.language || undefined, expires_at, plan_id: plan.id, accounts, createdAt: new Date(),
     ...(input.provisional ? { provisional: true, hwid_limit: hwid } : {}),
+    // Límites propios de esta suscripción (distintos del plan): se conservan al renovarla con una nueva.
+    ...(!input.provisional && ((input.hwid_limit != null && input.hwid_limit !== "") || (input.traffic_gb != null && input.traffic_gb !== ""))
+      ? { limits: { hwid_limit: input.hwid_limit != null && input.hwid_limit !== "" ? hwid : null, traffic_gb: input.traffic_gb != null && input.traffic_gb !== "" ? Number(input.traffic_gb) : null } } : {}),
     ...(input.meta ? { origin: input.meta } : {}), // alta manual: motivo, pago, nota, quién y ajustes sobre el plan
   };
   if (!doc.language) delete doc.language;
   await db.collection("subscriptions").insertOne(doc);
   return { doc, url: `${publicBaseUrl}/s/${doc.sub_token}` };
+}
+
+// Límites propios de una suscripción (alta manual con ajustes o heredados al renovar): { hwid_limit?, traffic_gb? }.
+function customLimits(sub) {
+  const src = (sub && (sub.limits || (sub.origin && sub.origin.overrides))) || {};
+  const out = {};
+  if (src.hwid_limit != null && src.hwid_limit !== "") out.hwid_limit = Number(src.hwid_limit);
+  if (src.traffic_gb != null && src.traffic_gb !== "") out.traffic_gb = Number(src.traffic_gb);
+  return out;
 }
 
 const ACTIONS = {
@@ -403,4 +415,4 @@ async function deleteAccounts(db, cfg, sub, { fetchImpl } = {}) {
 
 module.exports = {
   liveSubscriptions, deleteAccounts, liveUser, resolveRwUser,
-  syncExpiry, PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid };
+  syncExpiry, PROVIDERS_META, assertPanelUrl, probePanel, createPanel, updatePanel, deletePanel, publicPanel, setPanelCredentials, clientFor, checkPanel, provisionFromPlan, propagate, revokeAccounts, listHwid, removeHwid, customLimits };

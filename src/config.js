@@ -50,6 +50,9 @@ function load(env = process.env) {
     // Ciclo de vida: días de gracia tras vencer (el servicio sigue activo) y avisos (días respecto al vencimiento: 3 = faltan 3, -1 = venció hace 1).
     graceDays: Math.max(0, Math.min(30, Math.trunc(num(env.GRACE_DAYS, 3)) || 0)),
     notifyDays: parseDays(env.NOTIFY_DAYS, [3, 2, 1, -1, -2, -3]),
+    notifyHours: /^\d{1,2}-\d{1,2}$/.test(String(env.NOTIFY_HOURS || "")) ? env.NOTIFY_HOURS : "9-21", // hora local del cliente en que se avisa del vencimiento
+    expiryChannels: env.NOTIFY_CHANNELS === "all" ? "all" : "preferred", // avisos de vencimiento: solo su canal preferido (por defecto) o por todos
+    defaultTimezone: env.DEFAULT_TIMEZONE || "America/Lima", // si el cliente no tiene zona horaria ni país conocido
     lifecycleIntervalMin: Math.max(1, num(env.LIFECYCLE_INTERVAL_MIN, 60)),
     lifecycleEnabled: String(env.LIFECYCLE || "on").toLowerCase() !== "off",
     renewUrl: httpUrl(env.RENEW_URL), // enlace que aparece en los avisos para renovar (si falta, se usa SUPPORT_URL o un texto genérico)

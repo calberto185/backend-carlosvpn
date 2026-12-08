@@ -78,7 +78,9 @@ async function render(r, lang) {
     doc.rect(X, y, W, 22).fill("#f3f4f6"); doc.fill("#374151").font("b").fontSize(9).text(t.concept, X + 8, y + 7).text(t.amount, X + W - 158, y + 7, { width: 150, align: "right" });
     y += 30;
     const line = (a, b, bold) => { doc.font(bold ? "b" : "r").fontSize(bold ? 12 : 10).fill("#111827").text(a, X + 8, y, { width: W - 180 }); const yy = doc.y; doc.text(b, X + W - 158, y, { width: 150, align: "right" }); y = Math.max(yy, doc.y) + 8; };
-    line(`${d.concept}${d.duration_days ? ` — ${d.duration_days} ${t.days}` : ""}${d.mode ? `\n${t.renew[d.mode] || ""}` : ""}`, money(d.list_amount ?? d.amount, d.currency));
+    // Concepto con los días del plan, el tipo de compra y el periodo que cubre (del … al …).
+    const dd = (v) => { try { return new Date(v).toLocaleDateString(lang === "ru" ? "ru-RU" : lang === "en" ? "en-GB" : "es-PE", { timeZone: "America/Lima", day: "2-digit", month: "short", year: "numeric" }); } catch { return String(v).slice(0, 10); } };
+    line(`${d.concept}${d.duration_days ? ` — ${d.duration_days} ${t.days}` : ""}${d.mode ? `\n${t.renew[d.mode] || ""}` : ""}${d.period ? `\n${t.periodLbl}: ${dd(d.period.from)} → ${dd(d.period.to)}` : ""}`, money(d.list_amount ?? d.amount, d.currency));
     if (d.discount) line(`${t.discount}${d.discount.label ? ` (${d.discount.label})` : ""}`, `− ${money(d.discount.amount, d.currency)}`);
     doc.moveTo(X, y).lineTo(X + W, y).strokeColor("#d1d5db").stroke(); y += 8;
     line(t.total, money(d.amount, d.currency), true);
@@ -87,8 +89,7 @@ async function render(r, lang) {
     if (d.reference) row(t.reference, d.reference);
     if (d.received && d.received.how === "cash") row(t.cashBy, `${d.received.by || "—"}${d.received.note ? ` — ${d.received.note}` : ""}`);
     if (d.period) {
-      const day = (v) => { try { return new Date(v).toLocaleDateString(lang === "ru" ? "ru-RU" : lang === "en" ? "en-GB" : "es-PE", { timeZone: "America/Lima", dateStyle: "medium" }); } catch { return String(v).slice(0, 10); } };
-      row(t.periodLbl, `${day(d.period.from)} — ${day(d.period.to)}`, { bold: true });
+      row(t.periodLbl, `${dd(d.period.from)} → ${dd(d.period.to)}`, { bold: true });
       if (d.period.used_days > 0) row("", t.usedLbl.replace("{n}", d.period.used_days));
     }
   } else if (r.kind === "proof") {

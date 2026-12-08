@@ -85,7 +85,7 @@ async function overview(db, cfg, { days = 30, now = Date.now() } = {}) {
     const ph = phase(cfg, sub, now);
     if (!["active", "grace"].includes(ph)) continue;
     const st = states.get(sub.id) || {}, u = bySub.get(sub.id) || { period: 0, today: 0, week: 0 }, c = clients.get(sub.client_id) || {};
-    const plan = plans.get(sub.plan_id), limitDev = (plan && plan.hwid_limit) || sub.hwid_limit || null;
+    const plan = plans.get(sub.plan_id), limitDev = require("../admin/remna").customLimits(sub).hwid_limit || sub.hwid_limit || (plan && plan.hwid_limit) || null;
     const lastSeen = st.online_at ? new Date(st.online_at).getTime() : 0;
     const age = now - new Date(sub.createdAt || sub.created_at || now).getTime();
     const flags = [];
