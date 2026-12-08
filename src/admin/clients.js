@@ -135,8 +135,9 @@ async function addNote(db, id, text, actor) {
 }
 
 // Filtros: ?stage=&tag=&state=&q= (busca en nombre, correo, whatsapp).
-async function listClients(db, { stage, tag, state, q } = {}) {
+async function listClients(db, { stage, tag, state, q, erased } = {}) {
   let rows = await db.collection("clients").find({}).toArray();
+  rows = rows.filter((c) => (erased === "1" || erased === true ? !!c.erased : !c.erased)); // los de datos borrados, aparte
   if (stage) rows = rows.filter((c) => c.pipeline_stage === stage);
   if (state) rows = rows.filter((c) => c.state === state);
   if (tag) rows = rows.filter((c) => (c.tags || []).includes(String(tag).toLowerCase()));

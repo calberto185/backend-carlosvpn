@@ -54,7 +54,9 @@ async function eligibility(db, client, { via = "web", now = Date.now() } = {}) {
   const keys = [`c:${client.id}`, client.telegram_id ? `tg:${client.telegram_id}` : null, digits(client.whatsapp).length >= 7 ? `wa:${digits(client.whatsapp)}` : null,
     client.email ? `em:${String(client.email).toLowerCase()}` : null].filter(Boolean);
   const prev = await col(db).find({}).toArray();
-  if (prev.some((t) => (t.keys || []).some((k) => keys.includes(k)))) return { ok: false, reason: "used" };
+  // Los clientes con datos borrados quedan solo como huella (h:sha256) de su Telegram, WhatsApp y correo.
+  const hashed = keys.map((k) => `h:${crypto.createHash("sha256").update(k).digest("hex")}`);
+  if (prev.some((t) => (t.keys || []).some((k) => keys.includes(k) || hashed.includes(k)))) return { ok: false, reason: "used" };
   if (prev.filter((t) => now - new Date(t.createdAt).getTime() < DAY).length >= st.daily_cap) return { ok: false, reason: "busy" };
   return { ok: true, days: st.days, plan, keys, settings: st };
 }
@@ -80,7 +82,7 @@ async function claim(db, cfg, client, { via = "web", fetchImpl, now = Date.now()
 
 // Cuántas pruebas terminaron en compra (para saber si vale la pena).
 async function stats(db) {
-  const all = await col(db).find({}).toArray();
+  const all = (await col(db).find({}).toArray()).filter((t) => !t.erased);
   let paid = 0;
   for (const t of all) if ((await db.collection("payments").find({ client_id: t.client_id, state: "paid" }).toArray()).length) paid++;
   return { total: all.length, last_24h: all.filter((t) => Date.now() - new Date(t.createdAt).getTime() < DAY).length, converted: paid };

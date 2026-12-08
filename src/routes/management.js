@@ -183,8 +183,8 @@ function managementRouter({ db, cfg, fetchImpl }) {
   // --- Clientes (CRM). Nunca tienen acceso al panel. ---
   const cid = (req) => req.user && req.user.id;
   r.get("/api/clients", requirePerm("clients", "view"), wrap(async (req, res) => {
-    const { stage, tag, state, q } = req.query;
-    res.json({ clients: (await clients.listClients(db, { stage, tag, state, q })).map(clients.present) });
+    const { stage, tag, state, q, erased } = req.query;
+    res.json({ clients: (await clients.listClients(db, { stage, tag, state, q, erased })).map(clients.present) });
   }));
   r.get("/api/clients/:id", requirePerm("clients", "view"), wrap(async (req, res) => {
     const c = await clients.getClient(db, req.params.id);
@@ -200,6 +200,35 @@ function managementRouter({ db, cfg, fetchImpl }) {
     const c = await clients.updateClient(db, req.params.id, req.body || {});
     await audit(db, req, "client_update", c.id, { fields: Object.keys(req.body || {}) });
     res.json({ client: clients.present(c) });
+  }));
+  const CONFLICT = ["HAS_HISTORY", "HAS_ACTIVE", "HAS_VERIFYING", "ALREADY"];
+  // Borrar: «eliminar» solo fichas vacías; con historial, «borrar datos personales» (ver admin/clientErase.js).
+  r.get("/api/clients/:id/usage", requirePerm("clients", "delete"), wrap(async (req, res) => res.json(await require("../admin/clientErase").usage(db, req.params.id))));
+  r.delete("/api/clients/:id", requirePerm("clients", "delete"), wrap(async (req, res) => {
+    let u;
+    try { u = await require("../admin/clientErase").remove(db, req.params.id); } catch (e) { if (CONFLICT.includes(e.code)) return res.status(409).json({ error: e.code, message: e.message, usage: e.usage || null }); throw e; }
+    await audit(db, req, "client_delete", req.params.id, { messages: u.messages });
+    res.json({ ok: true });
+  }));
+  r.post("/api/clients/bulk-delete", requirePerm("clients", "delete"), wrap(async (req, res) => {
+    const ids = Array.isArray((req.body || {}).ids) ? req.body.ids.slice(0, 500).map(String) : [];
+    const done = [], skipped = [];
+    for (const id of ids) {
+      try { await require("../admin/clientErase").remove(db, id); done.push(id); } catch (e) { skipped.push({ id, reason: e.code || "error" }); }
+    }
+    if (done.length) await audit(db, req, "client_bulk_delete", null, { count: done.length, ids: done });
+    res.json({ deleted: done.length, skipped });
+  }));
+  r.post("/api/clients/:id/erase", requirePerm("clients", "delete"), wrap(async (req, res) => {
+    const b = req.body || {};
+    const c = await clients.getClient(db, req.params.id);
+    if (!c) return res.status(404).json({ error: "not_found" });
+    if (String(b.confirm || "").trim().toLowerCase() !== String(c.name || "").trim().toLowerCase()) return res.status(400).json({ error: "Escribe el nombre exacto del cliente para confirmar" });
+    let out;
+    try { out = await require("../admin/clientErase").erase(db, cfg, c.id, { revokeActive: !!b.revoke_active, by: cid(req), fetchImpl }); }
+    catch (e) { if (CONFLICT.includes(e.code)) return res.status(409).json({ error: e.code, message: e.message, usage: e.usage || null }); throw e; }
+    await audit(db, req, "client_erase", c.id, { subscriptions: out.subscriptions, payments: out.payments, panel_failed: out.panel_failed });
+    res.json(out);
   }));
   r.post("/api/clients/:id/notes", requirePerm("clients", "update"), wrap(async (req, res) => {
     const c = await clients.addNote(db, req.params.id, (req.body || {}).text, cid(req));
