@@ -120,7 +120,7 @@ async function grant(db, cfg, p, tier, mode, pol, { fetchImpl, now = Date.now() 
   }
   const input = { plan_id: p.plan_id, label: client ? client.name : "", language: p.lang, email: client && client.email, telegram_id: client && client.telegram_id, provisional: true };
   if (tier === "trial") Object.assign(input, { hours: pol.new_hours, hwid_limit: pol.new_devices });
-  else input.extra_days = carry;
+  else { input.extra_days = carry; if (mode === "replace") Object.assign(input, remna.customLimits(await ops.getSubscriptionById(db, p.replaces_subscription_id))); }
   const out = await remna.provisionFromPlan(db, cfg, input, { fetchImpl, publicBaseUrl: cfg.publicBaseUrl });
   await clients.linkSubscription(db, p.client_id, out.doc.id);
   await C(db, "payments").updateOne({ id: p.id }, { $set: { delivered_subscription_id: out.doc.id,
@@ -166,9 +166,11 @@ async function onConfirm(db, cfg, p, { fetchImpl } = {}) {
     const sub = await ops.getSubscriptionById(db, pv.sub_id);
     if (sub && sub.status !== "revoked") {
       const plan = (await getPlan(db, p.plan_id)) || {};
-      const hwid = plan.hwid_limit != null ? plan.hwid_limit : p.plan_snapshot.hwid_limit;
+      // Renovación con una nueva: conserva los dispositivos propios de la anterior; si no, los del plan.
+      const inherited = pv.mode === "replace" ? remna.customLimits(await ops.getSubscriptionById(db, p.replaces_subscription_id)) : {};
+      const hwid = inherited.hwid_limit != null ? inherited.hwid_limit : plan.hwid_limit != null ? plan.hwid_limit : p.plan_snapshot.hwid_limit;
       const days = p.plan_snapshot.duration_days + Number(p.carryover_days || 0);
-      let set = { provisional: false };
+      let set = { provisional: false, ...(Object.keys(inherited).length ? { limits: { hwid_limit: inherited.hwid_limit ?? null, traffic_gb: inherited.traffic_gb ?? null } } : {}) };
       if (pv.tier === "trial") {
         // Los días a favor de la suscripción anterior se calculan ahora (aún no se revocó).
         let carry = 0;

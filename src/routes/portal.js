@@ -438,6 +438,15 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const T = { es: "¡Listo! Así te llegarán los avisos importantes.", en: "Done! This is how important notices will reach you.", ru: "Готово! Так будут приходить важные уведомления." };
     res.json(await require("../notify/push").sendToClient(db, cfg, req.client.id, { title: cfg.brandName || "VPN", body: T[lang] || T.en, url: "/avisos", tag: "test" }, { fetchImpl }));
   }));
+  // Botón de pánico: «el VPN no me funciona». Diagnóstico al instante y aviso inmediato al admin.
+  const panicAllow = createRateLimiter({ perMinute: 4 });
+  r.post("/api/portal/panic", auth, wrap(async (req, res) => {
+    if (!panicAllow(`c:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    const out = await require("../support/panic").report(db, cfg, req.client, req.body || {}, { via: "web", fetchImpl });
+    await log(req, "panic_report", out.id, { diagnosis: out.diagnosis });
+    res.json(out);
+  }));
+  r.get("/api/portal/panic", auth, wrap(async (req, res) => res.json({ reports: await require("../support/panic").mine(db, req.client.id) })));
   // Avisos de servicio: los activos (banner) y el historial reciente.
   r.get("/api/portal/notices", auth, wrap(async (req, res) => {
     const n = require("../notices");

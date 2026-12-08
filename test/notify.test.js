@@ -10,7 +10,7 @@ const { tick } = require("../src/notify/runner");
 const { render, LANGS } = require("../src/notify/templates");
 
 const D = 864e5, PW = "una-clave-larga-123", SK = "s".repeat(40);
-const CFG = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", supportUrl: "", renewUrl: "https://t.me/carlosvpn_bot", publicBaseUrl: "https://vpn.carlosvm.me", defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 100, upstreamTimeoutMs: 500, subUpdateIntervalHours: 6, encryptionKey: "ab".repeat(32), graceDays: 3, notifyDays: [3, 2, 1, -1, -2, -3], serviceKey: SK, smtp: { host: "", from: "" }, lifecycleEnabled: true };
+const CFG = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", supportUrl: "", renewUrl: "https://t.me/carlosvpn_bot", publicBaseUrl: "https://vpn.carlosvm.me", defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 100, upstreamTimeoutMs: 500, subUpdateIntervalHours: 6, encryptionKey: "ab".repeat(32), graceDays: 3, notifyDays: [3, 2, 1, -1, -2, -3], serviceKey: SK, smtp: { host: "", from: "" }, lifecycleEnabled: true, expiryChannels: "all", notifyHours: "0-24" };
 
 async function boot(t) {
   const db = memDb(); await rolesSvc.seedRoles(db);
@@ -126,4 +126,23 @@ test("API: el bot reclama y confirma con la clave de servicio; el panel lista, r
   await s.db.collection("outbox").updateOne({ id: failed.id }, { $set: { state: "failed" } });
   assert.equal((await s.call(`/api/notifications/${failed.id}/retry`, { method: "POST", token: sup })).status, 403);
   assert.equal((await s.call(`/api/notifications/${failed.id}/retry`, { method: "POST", token: admin })).status, 200);
+});
+
+test("vencimiento: solo por su canal preferido, a una hora razonable en su zona, con lo que cubrirá el pago y enlace directo", async (t) => {
+  const s = await boot(t);
+  await s.db.collection("plans").insertOne({ id: "p30", duration_days: 30 });
+  await s.db.collection("clients").updateOne({ id: s.client.id }, { $set: { preferred_channel: "whatsapp", timezone: "Europe/Moscow" } });
+  const id = await s.mk(2.9, { plan_id: "p30" });
+  const h = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Moscow", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+  const base = { ...CFG, expiryChannels: "preferred", portalUrl: "https://mivpn.test" };
+  assert.deepEqual(await svc.enqueueDue(s.db, { ...base, notifyHours: `${(h + 1) % 24}-${(h + 2) % 24 || 24}` }), [], "fuera de su horario: espera");
+  assert.equal((await svc.enqueueDue(s.db, { ...base, notifyHours: "0-24" })).length, 1);
+  const items = await s.db.collection("outbox").find({ kind: "expiry" }).toArray();
+  assert.deepEqual(items.map((i) => i.channel), ["whatsapp"], "solo su canal preferido");
+  assert.match(items[0].text, /mivpn\.test\/comprar\?plan=p30&renew=/);
+  assert.match(items[0].text, /30 дн\./);
+  const sub = await s.db.collection("subscriptions").findOne({ id });
+  const exp = new Date(sub.expires_at).getTime();
+  const m = svc.message(base, sub, { lang: "es" }, -3, exp + 2.5 * D, { planDays: 30, tz: "America/Lima" });
+  assert.equal(m.kind, "final"); assert.match(m.text, /Al renovar, tu pago cubrirá del/);
 });

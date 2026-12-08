@@ -193,3 +193,41 @@ test("el admin registra el pago con el voucher o en efectivo: queda en el compro
   const rc3 = await s.db.collection("receipts").findOne({ kind: "payment", ref_id: o3.order.id });
   assert.equal(rc3.payload.data.received.how, "cash"); assert.equal(rc3.payload.data.received.note, "en la tienda"); assert.ok(rc3.payload.data.received.by);
 });
+
+test("pagos antiguos sin periodo: se reconstruye (renovación y nueva) y sale en el comprobante", async (t) => {
+  const s = await boot(t);
+  const tk = await s.login("admin@test.com");
+  const base = { client_id: "cX", amount: 5, currency: "USD", lang: "es", plan_id: "mensual", plan_snapshot: { names: { es: "Mensual" }, duration_days: 30 }, method_type: "mobile_wallet", method_snapshot: { names: { es: "Yape" } }, state: "paid", paid_at: new Date("2026-10-01T15:00:00Z") };
+  await s.db.collection("payments").insertOne({ id: "old-keep", ...base, renew_mode: "keep", subscription_id: "sx", keep_expires_at: "2026-11-20T00:00:00.000Z" });
+  await s.db.collection("payments").insertOne({ id: "old-new", ...base, renew_mode: "new", fulfilled_at: new Date("2026-10-01T15:05:00Z"), carryover_days: 5 });
+  assert.equal(await period.backfill(s.db), 2);
+  assert.equal(await period.backfill(s.db), 0, "idempotente");
+  const k = await s.db.collection("payments").findOne({ id: "old-keep" });
+  assert.equal(k.period.from, "2026-10-21T00:00:00.000Z"); assert.equal(k.period.to, "2026-11-20T00:00:00.000Z");
+  const n = await s.db.collection("payments").findOne({ id: "old-new" });
+  assert.equal(n.period.to, new Date(Date.parse("2026-10-01T15:05:00Z") + 35 * DAY).toISOString());
+  assert.equal((await s.call("/api/receipts/payment/old-new/pdf", { token: tk })).status, 200);
+  const rc = await s.db.collection("receipts").findOne({ kind: "payment", ref_id: "old-new" });
+  assert.equal(rc.payload.data.period.from, n.period.from);
+});
+
+test("renovar con una nueva conserva los límites propios (p. ej. 5 dispositivos en vez de 3); mantener la misma no los toca", async (t) => {
+  const s = await boot(t);
+  const tk = await s.login("admin@test.com");
+  const { id } = await firstSub(s, tk);
+  await s.db.collection("subscriptions").updateOne({ id }, { $set: { limits: { hwid_limit: 5, traffic_gb: null } } });
+  const old = await s.db.collection("subscriptions").findOne({ id });
+  const user = [...s.stub.users.values()].find((u) => u.shortUuid === old.accounts[0].short_uuid);
+  user.hwidDeviceLimit = 5;
+  const keep = await renew(s, tk, id);
+  assert.equal(keep.state, "paid");
+  assert.equal(user.hwidDeviceLimit, 5, "mantener: el panel conserva sus 5 dispositivos");
+  const o = await (await s.order({ client: { name: "Juan", telegram_id: 111 }, renew_mode: "replace", subscription_id: id })).json();
+  await s.call(`/api/payments/${o.order.id}/confirm`, { method: "POST", token: tk });
+  const p = await s.db.collection("payments").findOne({ id: o.order.id });
+  const nu = await s.db.collection("subscriptions").findOne({ id: p.subscription_id });
+  assert.notEqual(nu.id, id);
+  assert.equal(nu.limits.hwid_limit, 5);
+  const u2 = [...s.stub.users.values()].find((u) => u.shortUuid === nu.accounts[0].short_uuid);
+  assert.equal(u2.hwidDeviceLimit, 5, "la nueva hereda 5 dispositivos");
+});

@@ -22,6 +22,8 @@ const { monitorRouter } = require("./routes/monitor");
 const { legalRouter } = require("./routes/legal");
 const { campaignsRouter, unsubRouter } = require("./routes/campaigns");
 const { noticesRouter } = require("./routes/notices");
+const { panicRouter } = require("./routes/panic");
+const { nodesRouter } = require("./routes/nodes");
 const { apidocsRouter } = require("./routes/apidocs");
 const { reportsRouter } = require("./routes/reports");
 const { financeRouter } = require("./routes/finance");
@@ -70,6 +72,8 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(legalRouter({ db, cfg }));
     app.use(campaignsRouter({ db, cfg }));
     app.use(noticesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
+    app.use(panicRouter({ db, cfg }));
+    app.use(nodesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(apidocsRouter({ db, cfg, recorder }));
     app.use(reportsRouter({ db, cfg }));
     app.use(financeRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));

@@ -83,6 +83,7 @@ async function main() {
   await db.collection("outbox").createIndex({ campaign_id: 1 }, { sparse: true });
   require("./campaigns").startCampaignRunner(db, cfg); // campañas programadas
   require("./notices").startNoticeRunner(db, cfg); // avisos de servicio programados
+  require("./payments/period").backfill(db).then((n) => n && console.log(`[pagos] periodo completado en ${n} pagos antiguos`)).catch((e) => console.error("[pagos] periodo:", e.message));
   await db.collection("finance_entries").createIndex({ id: 1 }, { unique: true });
   await db.collection("finance_entries").createIndex({ date: -1 });
   require("./finance").startFinanceRunner(db); // gastos fijos y tipos de cambio automáticos

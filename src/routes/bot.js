@@ -122,7 +122,10 @@ function botRouter({ db, cfg, fetchImpl }) {
       throw e;
     }
     const now = new Date();
-    await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: c.registered_at || now, tc_accepted_at: b.tc === true ? now : (c.tc_accepted_at || null), last_bot: chan(req), updatedAt: now } });
+    // Consentimiento dado en el bot: términos (igual que en la web) y si quiere recibir ofertas.
+    const consent = b.tc === true ? { tc_accepted_at: now, terms_accepted_at: c.terms_accepted_at || now, terms_via: c.terms_via || chan(req) } : { tc_accepted_at: c.tc_accepted_at || null };
+    const mk = typeof b.marketing === "boolean" ? { marketing_opt_out: !b.marketing, marketing_opt_out_at: b.marketing ? null : now, marketing_opt_out_via: b.marketing ? "" : chan(req) } : {};
+    await db.collection("clients").updateOne({ id: c.id }, { $set: { registered_at: c.registered_at || now, ...consent, ...mk, last_bot: chan(req), updatedAt: now } });
     await audit(db, req, "client_register", c.id, { source: chan(req) });
     if (b.ref) await require("../promo").attach(db, c.id, b.ref).catch(() => null);
     res.status(cur ? 200 : 201).json({ client: { id: c.id, name: c.name, country } });
@@ -529,6 +532,15 @@ function botRouter({ db, cfg, fetchImpl }) {
     const c = to && await db.collection("wa_contacts").findOne({ id: to });
     const last = c && c.last_in ? new Date(c.last_in).getTime() : 0;
     res.json({ open: !!last && Date.now() - last < 23.5 * 3600e3, last_in: last ? new Date(last) : null });
+  }));
+  // Botón de pánico desde el bot: «el VPN no me funciona».
+  r.post("/api/bot/panic", wrap(async (req, res) => {
+    const b = req.body || {};
+    const found = await payments.findClient(db, { client: who(req, b.telegram_id) });
+    if (!found.client) return res.status(404).json({ error: "not_found" });
+    const out = await require("../support/panic").report(db, cfg, found.client, b, { via: chan(req), fetchImpl });
+    await audit(db, req, "panic_report", out.id, { source: chan(req), diagnosis: out.diagnosis });
+    res.json(out);
   }));
   // Comprobante enviado por WhatsApp (foto o PDF): se guarda igual que el que se sube desde la web.
   r.post("/api/bot/orders/:id/proof", express.raw({ type: () => true, limit: proof.MAX_BYTES + 1024 }), wrap(async (req, res) => {

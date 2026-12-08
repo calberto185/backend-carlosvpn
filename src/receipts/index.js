@@ -67,7 +67,7 @@ async function paymentData(db, p) {
     ...(evidenceOf(p) ? { evidence: evidenceOf(p) } : {}),
     // Pago en mano: quién lo recibió. Periodo cubierto (pagos desde esta versión): del … al …, y días usados después del vencimiento.
     ...(p.received ? { received: { how: p.received.how, by: p.received.by || "", note: p.received.note || "" } } : {}),
-    ...(p.period && p.period.from ? { period: { from: new Date(p.period.from).toISOString(), to: new Date(p.period.to).toISOString(), used_days: Number(p.period.used_days || 0) } } : {}),
+    ...((() => { const per = p.period && p.period.from ? p.period : require("../payments/period").derive(p); return per ? { period: { from: new Date(per.from).toISOString(), to: new Date(per.to).toISOString(), used_days: Number(per.used_days || 0) } } : {}; })()),
   } };
 }
 // Evidencia (archivo subido por el cliente): su huella va firmada dentro del comprobante. Solo archivos con huella guardada.
