@@ -71,6 +71,8 @@ async function orderView(db, cfg, p, lang) {
     const s = await ops.getSubscriptionById(db, p.provisional.sub_id);
     if (s) out.provisional = { tier: p.provisional.tier, mode: p.provisional.mode, expires_at: s.expires_at, devices: p.provisional.devices || null, subscription_url: `${cfg.publicBaseUrl}/s/${s.sub_token}` };
   }
+  // Qué periodo cubre (o cubriría) este pago: se muestra antes de pagar para que no haya sorpresas.
+  try { out.coverage = p.period && p.period.from ? p.period : ["pending", "verifying"].includes(p.state) ? await require("./period").preview(db, cfg, p) : null; } catch { out.coverage = null; }
   out.proof_receipt = !out.automatic && ["verifying", "paid", "rejected"].includes(p.state) && !!(p.reference || (p.evidence_file && p.evidence_file.sha256));
   return out;
 }

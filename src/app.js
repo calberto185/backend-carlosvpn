@@ -21,6 +21,7 @@ const { channelsAdminRouter } = require("./routes/channelsAdmin");
 const { monitorRouter } = require("./routes/monitor");
 const { legalRouter } = require("./routes/legal");
 const { campaignsRouter, unsubRouter } = require("./routes/campaigns");
+const { noticesRouter } = require("./routes/notices");
 const { apidocsRouter } = require("./routes/apidocs");
 const { reportsRouter } = require("./routes/reports");
 const { financeRouter } = require("./routes/finance");
@@ -49,7 +50,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(webhooksRouter({ db, cfg, fetchImpl: fetchImpl || fetch })); // antes del parser JSON: firman el cuerpo exacto
     // JSON pequeño en toda la API; los ajustes de la tienda (textos en 7 idiomas) admiten más.
     const jsonSmall = express.json({ limit: "20kb" }), jsonShop = express.json({ limit: "300kb" });
-    app.use("/api", (req, res, next) => (["/shop-admin", "/brand-admin", "/legal-admin", "/campaigns"].includes(req.path) || req.path.startsWith("/campaigns/") || req.path.startsWith("/apps-admin") ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
+    app.use("/api", (req, res, next) => (["/shop-admin", "/brand-admin", "/legal-admin", "/campaigns"].includes(req.path) || req.path.startsWith("/campaigns/") || req.path === "/notices" || req.path.startsWith("/notices/") || req.path.startsWith("/apps-admin") ? jsonShop : jsonSmall)(req, res, next), attachUser(db, cfg));
     app.use(authRouter({ db, cfg }));
     app.use(managementRouter({ db, cfg, fetchImpl }));
     app.use(remnaRouter({ db, cfg, fetchImpl }));
@@ -68,6 +69,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(monitorRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(legalRouter({ db, cfg }));
     app.use(campaignsRouter({ db, cfg }));
+    app.use(noticesRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(apidocsRouter({ db, cfg, recorder }));
     app.use(reportsRouter({ db, cfg }));
     app.use(financeRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));

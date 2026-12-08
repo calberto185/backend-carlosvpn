@@ -100,10 +100,11 @@ async function grant(db, cfg, p, tier, mode, pol, { fetchImpl, now = Date.now() 
     // Igual que la entrega de una renovación: se suman los días ya, y al confirmar no se vuelven a sumar (keep_expires_at).
     const before = await ops.getSubscriptionById(db, p.subscription_id);
     if (!before) return null;
-    const prev = { expires_at: before.expires_at, status: before.status, suspended_reason: before.suspended_reason || null }; // se copia antes de cambiarla
-    const sub = await ops.extendSubscription(db, p.subscription_id, p.plan_snapshot.duration_days);
+    const prev = { expires_at: before.expires_at, status: before.status, suspended_reason: before.suspended_reason || null, credit: before.credit || null }; // se copia antes de cambiarla
+    const cov = require("./period").coverage(cfg, before, p.plan_snapshot.duration_days, now);
+    const sub = await ops.extendSubscription(db, p.subscription_id, p.plan_snapshot.duration_days, { base: cov.from, clearCredit: true });
     const reactivated = !!sub.reactivated;
-    await C(db, "payments").updateOne({ id: p.id }, { $set: { keep_expires_at: sub.expires_at, keep_reactivated: reactivated,
+    await C(db, "payments").updateOne({ id: p.id }, { $set: { keep_expires_at: sub.expires_at, keep_reactivated: reactivated, period: { ...cov, to: sub.expires_at },
       provisional: { state: "active", tier, mode, at, sub_id: sub.id, prev } } });
     const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
     if (sync.failed.length) console.error("[provisional] panel:", sync.failed.map((f) => f.error).join("; "));
@@ -198,7 +199,7 @@ async function onReject(db, cfg, p, { fetchImpl } = {}) {
     if (pv && pv.state === "active") {
       if (pv.mode === "keep") {
         const prev = pv.prev || {};
-        const set = { expires_at: prev.expires_at };
+        const set = { expires_at: prev.expires_at, credit: prev.credit || null };
         if (prev.status === "suspended") Object.assign(set, { status: "suspended", suspended_reason: prev.suspended_reason });
         await C(db, "subscriptions").updateOne({ id: pv.sub_id }, { $set: set });
         const sub = await ops.getSubscriptionById(db, pv.sub_id);
@@ -206,7 +207,7 @@ async function onReject(db, cfg, p, { fetchImpl } = {}) {
           await remna.syncExpiry(db, cfg, sub, { fetchImpl });
           if (prev.status === "suspended") await remna.propagate(db, cfg, sub, "suspend", {}, { fetchImpl });
         }
-        await C(db, "payments").updateOne({ id: p.id }, { $set: { keep_expires_at: null } });
+        await C(db, "payments").updateOne({ id: p.id }, { $set: { keep_expires_at: null, period: null } });
       } else {
         await C(db, "subscriptions").updateOne({ id: pv.sub_id }, { $set: { status: "revoked", revoked_at: new Date(), revoked_reason: "proof_rejected", provisional: false } });
         const sub = await ops.getSubscriptionById(db, pv.sub_id);

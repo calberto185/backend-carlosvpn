@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const { emit } = require("../lib/events");
 const { DAY, graceMs } = require("../lib/lifecycle");
 const { normalize } = require("../i18n");
-const { render, renderOrder } = require("./templates");
+const { render, renderOrder, renderText } = require("./templates");
 
 const SECRET_KINDS = new Set(["portal_access", "portal_code"]);
 const MAX_ATTEMPTS = 5, LEASE_MS = 5 * 60e3, STALE_SEND_MS = 36 * 3600e3, CHANNELS = ["telegram", "whatsapp", "email"];
@@ -87,7 +87,9 @@ async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } =
     kind = (payment.renew_mode || "new") === "keep" ? "renewed" : "delivered";
     Object.assign(vars, { label: sub.label || client.name || "VPN", date: day(new Date(sub.expires_at).getTime()), url: `${cfg.publicBaseUrl}/s/${sub.sub_token}`, replaced: payment.renew_mode === "replace" });
   } else vars.reason = payment.reject_reason || "";
-  const text = renderOrder(lang, kind, vars, cfg.renewUrl || cfg.supportUrl);
+  let text = renderOrder(lang, kind, vars, cfg.renewUrl || cfg.supportUrl);
+  // Pagó tarde y había usado días sin pagar: se le explica qué periodo cubre su pago.
+  if ((kind === "delivered" || kind === "renewed") && payment.period && payment.period.used_days > 0) text += renderText(lang, "usedNote", { from: day(new Date(payment.period.from).getTime()), date: day(new Date(payment.period.to).getTime()), n: payment.period.used_days });
   const doc = { id: crypto.randomUUID(), key, kind: "order_" + event, k: 0, channel: payment.source, to: String(to), lang, subject: "", text, sub_id: payment.subscription_id || null, client_id: client.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
   try { await db.collection("outbox").insertOne(doc); emit("outbox", { channel: doc.channel }); return doc.id; } catch (e) { if (e && e.code !== 11000) throw e; return null; }
 }

@@ -238,4 +238,4 @@ function startCampaignRunner(db, cfg) {
   return () => clearInterval(t);
 }
 
-module.exports = { list, get, create, update, remove, duplicate, preview, test, launch, cancel, runDue, startCampaignRunner, optOut, unsubUrl, checkUnsub, audience, messageFor, CHANNELS, STATUSES, SOURCES };
+module.exports = { list, get, create, update, remove, duplicate, preview, test, launch, cancel, runDue, startCampaignRunner, optOut, unsubUrl, checkUnsub, audience, messageFor, emailHtml, CHANNELS, STATUSES, SOURCES };

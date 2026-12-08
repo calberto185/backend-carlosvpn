@@ -92,6 +92,17 @@ function portalRouter({ db, cfg, fetchImpl }) {
       signup: { email: signup.enabled(cfg), telegram: !!cfg.botUrl } });
   }));
   r.get("/api/portal/brand/assets/:kind", assetHandler(db));
+  // Web instalable (PWA): nombre y logo de la Marca. En iPhone las notificaciones push solo funcionan con la web instalada.
+  r.get("/api/portal/manifest.webmanifest", wrap(async (_req, res) => {
+    let name = cfg.brandName || "VPN", icon = null;
+    try { const b = await brandSvc.get(db); name = (b && b.name) || name; const a = await brandSvc.getAsset(db, "logo"); if (a) icon = a.mime; } catch { /* valores por defecto */ }
+    res.set({ "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=3600" });
+    res.end(JSON.stringify({ name, short_name: String(name).slice(0, 12), start_url: "/", scope: "/", display: "standalone", background_color: "#ffffff", theme_color: "#3b2f7a",
+      icons: icon ? [{ src: "/api/portal/brand/assets/logo", sizes: "512x512", type: icon, purpose: "any" }] : [] }));
+  }));
+  // Notificaciones push: clave pública (para suscribirse) y alta/baja de este navegador.
+  const pushAllow = createRateLimiter({ perMinute: 10 });
+  r.get("/api/portal/push/key", wrap(async (_req, res) => res.json({ key: await require("../notify/push").publicKey(db, cfg) })));
   // Fuente propia del tema (la misma de la tienda), servida en este dominio.
   r.get("/api/portal/theme/:kind", wrap(async (req, res) => {
     const a = req.params.kind === "font" ? await shopSettings.getAsset(db, "font") : null;
@@ -413,6 +424,24 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const w = promo.why(cp, { client: req.client, plan_id: b.plan_id, mode: b.renew_mode || "new", currency: cp && cp.currency, now: Date.now(), paid_before: paid });
     if (w) return res.status(400).json({ error: "invalid", message: w });
     res.json({ code: cp.code, kind: cp.kind, value: cp.value, currency: cp.currency || null });
+  }));
+  r.get("/api/portal/push", auth, wrap(async (req, res) => res.json({ devices: await require("../notify/push").count(db, req.client.id) })));
+  r.post("/api/portal/push/subscribe", auth, wrap(async (req, res) => {
+    if (!pushAllow(`c:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    try { const out = await require("../notify/push").subscribe(db, req.client.id, (req.body || {}).subscription, { ua: req.get("user-agent") || "", lang: req.client.lang || "" }); await log(req, "push_subscribe", req.client.id); res.json(out); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
+  }));
+  r.post("/api/portal/push/unsubscribe", auth, wrap(async (req, res) => { await require("../notify/push").unsubscribe(db, req.client.id, (req.body || {}).endpoint); res.json({ ok: true }); }));
+  r.post("/api/portal/push/test", auth, wrap(async (req, res) => {
+    if (!pushAllow(`t:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    const lang = langOfClient(req);
+    const T = { es: "¡Listo! Así te llegarán los avisos importantes.", en: "Done! This is how important notices will reach you.", ru: "Готово! Так будут приходить важные уведомления." };
+    res.json(await require("../notify/push").sendToClient(db, cfg, req.client.id, { title: cfg.brandName || "VPN", body: T[lang] || T.en, url: "/avisos", tag: "test" }, { fetchImpl }));
+  }));
+  // Avisos de servicio: los activos (banner) y el historial reciente.
+  r.get("/api/portal/notices", auth, wrap(async (req, res) => {
+    const n = require("../notices");
+    res.json({ active: await n.forClient(db, cfg, req.client), history: await n.historyFor(db, cfg, req.client) });
   }));
   r.get("/api/portal/referral", auth, wrap(async (req, res) => { res.json(await require("../promo").referralInfo(db, cfg, req.client.id, { lang: langOfClient(req) })); }));
   r.post("/api/portal/referral/attach", auth, wrap(async (req, res) => { res.json(await require("../promo").attach(db, req.client.id, (req.body || {}).code)); }));
