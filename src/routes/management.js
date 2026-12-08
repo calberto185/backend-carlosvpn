@@ -37,6 +37,12 @@ function managementRouter({ db, cfg, fetchImpl }) {
     res.json({ plan: p });
   }));
 
+  // Prueba gratis automática (bot y mivpn): ajustes y resultados.
+  r.get("/api/trial-settings", requirePerm("settings/plans", "view"), wrap(async (_req, res) => { const tr = require("../trial"); res.json({ settings: await tr.settings(db), stats: await tr.stats(db) }); }));
+  r.put("/api/trial-settings", requirePerm("settings/plans", "update"), wrap(async (req, res) => {
+    try { const s = await require("../trial").save(db, req.body || {}); await audit(db, req, "trial_settings", "trial", s); res.json({ settings: s }); }
+    catch (e) { if (e.code === "VALIDATION") return res.status(400).json({ error: e.message }); throw e; }
+  }));
   r.get("/api/plans/:id/usage", requirePerm("settings/plans", "view"), wrap(async (req, res) => res.json(await plans.planUsage(db, req.params.id))));
   r.delete("/api/plans/:id", requirePerm("settings/plans", "delete"), wrap(async (req, res) => {
     try {
@@ -115,6 +121,7 @@ function managementRouter({ db, cfg, fetchImpl }) {
       const s = await ops.setStatusById(db, req.params.id, status);
       const panel_sync = await remna.propagate(db, cfg, s, path, {}, { fetchImpl });
       await audit(db, req, action, s.id, { panel_sync });
+      if ((req.body || {}).notify === true) await require("../notify/subChange").notifySubChange(db, cfg, s, path, {}).catch((e) => console.error("[aviso]", e.message));
       res.json({ subscription: pres(s, false), panel_sync });
     }));
   }
@@ -139,6 +146,7 @@ function managementRouter({ db, cfg, fetchImpl }) {
     const sync = await remna.syncExpiry(db, cfg, s, { reactivated: s.reactivated, fetchImpl });
     const panel_sync = sync.results;
     await audit(db, req, "subscription_extend", s.id, { days: Number(req.body.days), reactivated: !!s.reactivated, panel_sync });
+    if ((req.body || {}).notify === true) await require("../notify/subChange").notifySubChange(db, cfg, s, "extend", { n: Number(req.body.days) }).catch((e) => console.error("[aviso]", e.message));
     res.json({ subscription: pres(s, false), panel_sync });
   }));
 

@@ -253,6 +253,7 @@ const ACTIONS = {
   set_expiry: (rw, u, arg) => rw.updateUser({ id: u.id, expireAt: arg.expireAt }),
   reset_traffic: (rw, u) => rw.resetTraffic(u),
   set_hwid: (rw, u, arg) => rw.updateUser({ id: u.id, hwidDeviceLimit: arg.limit }),
+  set_traffic: (rw, u, arg) => rw.updateUser({ id: u.id, trafficLimitBytes: arg.bytes, ...(arg.bytes ? { trafficLimitStrategy: "NO_RESET" } : {}) }),
 };
 
 // Aplica la acción en todos los paneles de la suscripción. Nunca lanza: devuelve el resultado por panel.

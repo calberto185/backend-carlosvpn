@@ -446,6 +446,13 @@ function portalRouter({ db, cfg, fetchImpl }) {
     await log(req, "panic_report", out.id, { diagnosis: out.diagnosis });
     res.json(out);
   }));
+  // Prueba gratis: ¿puede pedirla? y pedirla (una sola vez; ver trial/index.js).
+  r.get("/api/portal/trial", auth, wrap(async (req, res) => { const e = await require("../trial").eligibility(db, req.client, { via: "web" }); res.json({ ok: e.ok, reason: e.reason || null, days: e.days || null }); }));
+  r.post("/api/portal/trial", auth, wrap(async (req, res) => {
+    if (!panicAllow(`trial:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    try { const out = await require("../trial").claim(db, cfg, req.client, { via: "web", fetchImpl }); await log(req, "trial_claim", out.subscription.id); res.json({ subscription_id: out.subscription.id, url: out.url, days: out.days }); }
+    catch (e) { if (e.code === "NOT_ELIGIBLE") return res.status(409).json({ error: e.message }); throw e; }
+  }));
   r.get("/api/portal/panic", auth, wrap(async (req, res) => res.json({ reports: await require("../support/panic").mine(db, req.client.id) })));
   // Avisos de servicio: los activos (banner) y el historial reciente.
   r.get("/api/portal/notices", auth, wrap(async (req, res) => {

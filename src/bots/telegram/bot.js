@@ -6,7 +6,7 @@ const { CMD_KEYS } = require("./menu");
 const TTL_MS = 24 * 3600e3;
 // Idioma de Telegram -> país que se sugiere al registrarse (el cliente lo confirma o elige otro; NUNCA se deduce del teléfono).
 const DETECT = { ru: "RU", es: "ES", en: "GB", zh: "CN", ar: "SA", de: "DE", fr: "FR", it: "IT", pt: "BR", tr: "TR", uk: "UA", kk: "KZ", uz: "UZ", be: "BY", hy: "AM", ka: "GE", az: "AZ", ro: "RO", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", nl: "NL", sv: "SE", no: "NO", da: "DK", fi: "FI", el: "GR", he: "IL", fa: "IR", hi: "IN", id: "ID", ms: "MY", th: "TH", vi: "VN", ja: "JP", ko: "KR", bn: "BD" };
-const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web", "kb_invite", "kb_panic"];
+const KB_KEYS = ["kb_plans", "kb_support", "kb_payments", "kb_vpn", "kb_renew", "kb_config", "kb_manage", "kb_register", "kb_lang", "kb_admin", "kb_endchat", "kb_web", "kb_invite", "kb_panic", "kb_trial"];
 // Teclado del admin mientras conversa con un cliente (siempre en español, como el resto del modo admin).
 const ADM_CLOSE = "❌ Cerrar comunicación con cliente", ADM_HIST = "📜 Historial de la conversación";
 const ADMIN_CHAT_KB = [[ADM_CLOSE], [ADM_HIST]];
@@ -67,14 +67,14 @@ function createBot({ tg, api, cfg, hooks = {} }) {
     try {
       const r = await api.subscriptions(from.id, s.lang);
       const subs = r.subscriptions.filter((x) => x.status !== "revoked");
-      s.prof = { client: r.client, subs, registered: !!(r.client && r.client.registered), hasVpn: subs.length > 0, chatOpen: !!(r.client && r.client.chat_open) };
+      s.prof = { client: r.client, subs, registered: !!(r.client && r.client.registered), hasVpn: subs.length > 0, chatOpen: !!(r.client && r.client.chat_open), trial: !!(r.client && r.client.trial) };
     } catch { s.prof = s.prof || { client: null, subs: [], registered: false, hasVpn: false }; }
     return s.prof;
   }
   const kbRows = (L, p, admin) => {
     const b = (k) => t(L, k);
     const rows = !p.registered ? [[b("kb_plans"), b("kb_support")], [b("kb_register"), b("kb_lang")]]
-      : !p.hasVpn ? [[b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web"), b("kb_invite")]]
+      : !p.hasVpn ? [...(p.trial ? [[b("kb_trial")]] : []), [b("kb_plans"), b("kb_payments")], [b("kb_support"), b("kb_lang")], [b("kb_web"), b("kb_invite")]]
       : [[b("kb_panic")], [b("kb_config"), b("kb_vpn")], [b("kb_renew"), b("kb_manage")], [b("kb_payments"), b("kb_support")], [b("kb_lang"), b("kb_web")], [b("kb_invite")]];
     if (admin) rows.push([b("kb_admin")]);
     if (p.chatOpen) rows.unshift([b("kb_endchat")]); // en conversación con soporte: puede cancelarla desde su teclado
@@ -415,6 +415,13 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       case "kb_endchat": { const r = await api.clientChatClose(from.id).catch(() => ({ closed: false })); return menu(chat, s, from, t(s.lang, r.closed ? "chatEnded" : "chatNone")); }
       case "kb_admin": return adminMenu(chat, s, from);
       case "kb_invite": return inviteScreen(chat, s, from);
+      case "kb_trial": {
+        let r;
+        try { r = await api.trial({ telegram_id: from.id }); }
+        catch (e) { const why = e.body && e.body.error; return send(chat, t(s.lang, `trialNo_${["used", "busy", "register"].includes(why) ? why : "disabled"}`), [[btn(t(s.lang, "kb_plans"), "m:buy")]]); }
+        await send(chat, t(s.lang, "trialOk", { days: r.days }));
+        return configFlow(chat, s, from); // su enlace y QR, igual que «Config y QR»
+      }
       case "kb_panic": return send(chat, t(s.lang, "panicAsk"), [["nothing"], ["one_server"], ["slow"], ["drops"], ["app"]].map(([k]) => [btn(t(s.lang, `pk_${k}`), `pn:${k}`)]));
     }
   }

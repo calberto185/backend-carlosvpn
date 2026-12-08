@@ -52,6 +52,7 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     order: (id, lang) => req("GET", `/api/bot/orders/${encodeURIComponent(id)}?${qs({ lang })}`),
     report: (id, b) => req("POST", `/api/bot/orders/${encodeURIComponent(id)}/report`, b),
     panic: (b) => req("POST", "/api/bot/panic", b),
+    trial: (b) => req("POST", "/api/bot/trial", b),
     adminPayments: (by) => req("GET", `/api/bot/admin/payments?${qs({ by })}`),
     adminConfirm: (id, by) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/confirm`, { by }),
     adminReject: (id, by, reason) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/reject`, { by, reason }),
