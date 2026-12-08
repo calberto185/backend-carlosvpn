@@ -87,7 +87,7 @@ function reach(cfg, c) {
 }
 async function audience(db, cfg, camp, { now = Date.now() } = {}) {
   const seg = camp.segment || { status: "all", countries: [], langs: [], sources: [], registered_only: true };
-  const clients = await db.collection("clients").find({}).toArray();
+  const clients = (await db.collection("clients").find({}).toArray()).filter((c) => !c.erased);
   const subs = await db.collection("subscriptions").find({}).toArray();
   const byClient = new Map(); for (const s of subs) if (s.client_id) { const l = byClient.get(s.client_id) || []; l.push(s); byClient.set(s.client_id, l); }
   const stats = { matched: 0, optout: 0, unreachable: 0, by_channel: { telegram: 0, whatsapp: 0, email: 0 } }, targets = [];
