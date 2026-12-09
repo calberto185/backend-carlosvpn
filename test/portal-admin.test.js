@@ -16,7 +16,7 @@ const BASE_CFG = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", s
 
 async function boot(t, { smtp = {} } = {}) {
   const cfg = { ...BASE_CFG, smtp };
-  const db = memDb(); await rolesSvc.seedRoles(db);
+  const db = memDb(); await rolesSvc.seedRoles(db); await db.collection("settings").insertOne({ id: "portal_contacts", email: false, telegram: false, whatsapp: false }); // estas pruebas no tratan de datos obligatorios
   await auth.createUser(db, { email: "admin@test.com", password: PW, role: "admin" });
   await auth.createUser(db, { email: "soporte@test.com", password: PW, role: "support" });
   const app = createApp({ repo: {}, providers: {}, cfg, db });

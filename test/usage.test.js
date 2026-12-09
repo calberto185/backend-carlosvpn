@@ -10,7 +10,7 @@ const remna = require("../src/admin/remna");
 const PW = "una-clave-larga-123", DAY = 864e5, GB = 1024 ** 3;
 test("uso por cliente: consumo diario por diferencia, banderas (abuso, tráfico, dispositivos, sin conexión) y avisos una vez al día", async (t) => {
   const cfg = { brandName: "Carlos VPN", publicBaseUrl: "https://vpn.carlosvm.me", panelUrl: "https://panelvpn.carlosvm.me", defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 1000, encryptionKey: "ab".repeat(32), serviceKey: "s".repeat(40), graceDays: 3, smtp: {}, adminTelegramIds: ["900001"], adminEmails: [], adminWhatsapp: [] };
-  const db = memDb(); await rolesSvc.seedRoles(db);
+  const db = memDb(); await rolesSvc.seedRoles(db); await db.collection("settings").insertOne({ id: "portal_contacts", email: false, telegram: false, whatsapp: false }); // estas pruebas no tratan de datos obligatorios
   await auth.createUser(db, { email: "admin@test.com", password: PW, role: "admin" });
   await auth.createUser(db, { email: "ayuda@test.com", password: PW, role: "assistant" });
   const now = Date.now(), exp = new Date(now + 20 * DAY).toISOString(), old = new Date(now - 10 * DAY);
@@ -47,7 +47,7 @@ test("uso por cliente: consumo diario por diferencia, banderas (abuso, tráfico,
   assert.match(msg.text, /Consumo muy alto: Ana/); assert.match(msg.text, /Beto está en el límite de dispositivos \(2\/2\)/);
   if (monday) assert.match(msg.text, /nunca se conectaron/);
   // El resumen semanal de inactivos solo sale en lunes (hora de Lima).
-  const nextMonday = (() => { const d = new Date(now); d.setUTCDate(d.getUTCDate() + ((8 - new Date(now - 5 * 3600e3).getUTCDay()) % 7 || 7)); d.setUTCHours(17, 0, 0, 0); return d.getTime(); })();
+  const nextMonday = (() => { const d = new Date(now - 5 * 3600e3); /* fecha de Lima, no la UTC (de noche ya es «mañana» en UTC) */ d.setUTCDate(d.getUTCDate() + ((8 - new Date(now - 5 * 3600e3).getUTCDay()) % 7 || 7)); d.setUTCHours(17, 0, 0, 0); return d.getTime(); })();
   for (const a of await db.collection("usage_alerts").find({}).toArray()) await db.collection("usage_alerts").deleteOne({ id: a.id });
   assert.equal(await usage.alerts(db, cfg, { now: nextMonday }) >= 1, true);
   assert.ok((await db.collection("outbox").find({ kind: "admin_alert" }).toArray()).some((m) => /nunca se conectaron/.test(m.text)), "resumen de inactivos el lunes");
