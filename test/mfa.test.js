@@ -16,7 +16,7 @@ const PW = "una-clave-larga-123", CPW = "Mi-clave-segura-2026";
 async function boot(t) {
   const cfg = { brandName: "Carlos VPN", brandNameRu: "КарлосВПН", publicBaseUrl: "https://vpn.carlosvm.me", portalUrl: "https://mivpn.carlosvm.me", panelUrl: "https://panelvpn.carlosvm.me",
     defaultLocale: "es", sessionTtlHours: 12, rateLimitPerMin: 1000, encryptionKey: "ab".repeat(32), smtp: { host: "smtp.test", port: 587, from: "no-reply@carlosvm.me" }, adminTelegramIds: [] };
-  const db = memDb(); await rolesSvc.seedRoles(db); await countries.seedCountries(db);
+  const db = memDb(); await rolesSvc.seedRoles(db); await countries.seedCountries(db); await db.collection("settings").insertOne({ id: "portal_contacts", email: false, telegram: false, whatsapp: false }); // estas pruebas no tratan de datos obligatorios
   await auth.createUser(db, { email: "admin@test.com", password: PW, role: "admin", name: "Carlos" });
   await auth.createUser(db, { email: "asis@test.com", password: PW, role: "support" });
   const c = await clients.createClient(db, { name: "Iván", email: "ivan@test.ru", country: "RU", lang: "ru" }, "test");

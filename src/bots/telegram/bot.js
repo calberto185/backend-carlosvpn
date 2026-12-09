@@ -638,6 +638,15 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       if (/^\/admin\b/.test(text)) return adminMenu(chat, s, from);
     }
     // Viene del portal web («Regístrate con Telegram»): si ya está registrado, su enlace para crear la clave; si no, primero el registro.
+    // Vincular Telegram/WhatsApp a su cuenta de mivpn (t.me/bot?start=link_XXXX o «VINCULAR link_XXXX» en WhatsApp).
+    const lk = /^\/start\s+link_([A-Za-z0-9]{6,20})\b/.exec(text);
+    if (lk) {
+      let r = { ok: false, reason: "expired" };
+      try { r = await api.linkContact(from.id, lk[1], from.username || ""); } catch { /* se informa como vencido */ }
+      if (r.ok && r.lang) s.lang = r.lang;
+      await send(chat, t(s.lang, r.ok ? "linkOk" : r.reason === "in_use" ? "linkInUse" : "linkExpired", { name: r.name || "" }));
+      return r.ok ? menu(chat, s, from) : undefined;
+    }
     // Enlace de invitación (t.me/bot?start=ref_CODIGO o «Hola ref_CODIGO» en WhatsApp).
     const refm = /^\/start\s+ref_([A-Za-z0-9]{4,12})\b/.exec(text);
     if (refm) {

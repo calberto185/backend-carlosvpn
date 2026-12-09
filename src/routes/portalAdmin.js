@@ -36,6 +36,14 @@ function portalAdminRouter({ db, cfg, fetchImpl }) {
     await audit(db, req, "portal_admin_logout_all", req.params.id);
     res.json({ ok: true });
   }));
+  // Qué datos de contacto se exigen en mivpn (correo, Telegram, WhatsApp).
+  r.get("/api/portal-contacts-settings", requirePerm("clients", "view"), wrap(async (_req, res) => res.json({ settings: await require("../portal/contacts").settings(db),
+    available: { email: true, telegram: !!cfg.botUrl, whatsapp: true } })));
+  r.put("/api/portal-contacts-settings", requirePerm("clients", "update"), wrap(async (req, res) => {
+    const s = await require("../portal/contacts").save(db, req.body || {});
+    await audit(db, req, "portal_contacts_settings", null, s);
+    res.json({ settings: s });
+  }));
   // Sesiones de mivpn: quién está dentro, cerrar una, las de un cliente o las de todos (con efecto inmediato).
   const cs = require("../admin/clientSessions");
   r.get("/api/client-sessions", requirePerm("clients", "view"), wrap(async (_req, res) => res.json({ clients: await cs.overview(db) })));

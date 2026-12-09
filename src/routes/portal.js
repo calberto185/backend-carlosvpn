@@ -28,6 +28,8 @@ const SESSION = "cvpn_portal";
 const DEVICE = "cvpn_pdev";
 const CSRF = "carlosvpn-portal";
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const contacts = require("../portal/contacts");
+const CONTACTS_OK = new Set(["GET /api/portal/me", "PATCH /api/portal/me", "POST /api/portal/password", "POST /api/portal/logout-all"]);
 const MUST_CHANGE_OK = new Set(["GET /api/portal/me", "PATCH /api/portal/me", "POST /api/portal/password", "POST /api/portal/logout-all"]);
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
@@ -70,6 +72,8 @@ function portalRouter({ db, cfg, fetchImpl }) {
       req.client = s.client; req.portalSession = s.session;
       // Clave temporal del admin: hasta cambiarla solo se puede ver la cuenta, cambiar la clave y salir.
       if (s.client.portal.must_change && !MUST_CHANGE_OK.has(`${req.method} ${req.path}`)) return res.status(403).json({ error: "must_change_password" });
+      // Datos de contacto obligatorios: hasta completarlos solo se puede ver la cuenta, completarlos y salir.
+      if (!CONTACTS_OK.has(`${req.method} ${req.path}`) && !req.path.startsWith("/api/portal/contacts") && !(await contacts.isComplete(db, cfg, s.client))) return res.status(428).json({ error: "contacts_required" });
       next();
     } catch (e) { next(e); }
   };
@@ -274,6 +278,7 @@ function portalRouter({ db, cfg, fetchImpl }) {
       logins: portal.loginKeys(c),
       password_set_at: c.portal.set_at,
       must_change: !!c.portal.must_change,
+      contacts_complete: await contacts.isComplete(db, cfg, c),
       devices: (c.portal.devices || []).map((d) => ({ id: d.id, label: d.label, created_at: d.created_at, last_used: d.last_used, current: d.id === req.portalSession.device_id })),
       brand: brandSvc.nameFor(cfg, normalize(c.lang) || cfg.defaultLocale), support_url: st.supportUrl || "", bot_url: cfg.botUrl || "",
       session: { idle_minutes: Math.round(portal.SESSION_IDLE_MS / 60e3) },
@@ -285,6 +290,22 @@ function portalRouter({ db, cfg, fetchImpl }) {
     if (!l) return res.status(400).json({ error: "validation", message: `lang: ${LOCALES.join(", ")}` });
     await db.collection("clients").updateOne({ id: req.client.id }, { $set: { lang: l } });
     res.json({ lang: l });
+  }));
+  // ---- Datos de contacto obligatorios (ver portal/contacts.js) ----
+  r.get("/api/portal/contacts", auth, wrap(async (req, res) => res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id })))));
+  const cFail = (res, e) => (["VALIDATION", "IN_USE", "USE_BOT", "BAD_CODE", "CODE_EXPIRED"].includes(e.code) ? res.status(e.code === "IN_USE" ? 409 : 400).json({ error: e.code.toLowerCase(), message: e.message }) : null);
+  r.post("/api/portal/contacts/email", auth, wrap(async (req, res) => {
+    if (!loginAllow(`cemail:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    try { res.json(await contacts.emailStart(db, cfg, req.client, (req.body || {}).email)); } catch (e) { if (!cFail(res, e)) throw e; }
+  }));
+  r.post("/api/portal/contacts/email/verify", auth, wrap(async (req, res) => {
+    if (!loginAllow(`cemailv:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
+    try { await contacts.emailVerify(db, req.client, (req.body || {}).code); await log(req, "portal_contact_email", req.client.id); res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id }))); }
+    catch (e) { if (!cFail(res, e)) throw e; }
+  }));
+  r.post("/api/portal/contacts/whatsapp", auth, wrap(async (req, res) => {
+    try { await contacts.whatsappDirect(db, cfg, req.client, (req.body || {}).whatsapp); await log(req, "portal_contact_whatsapp", req.client.id); res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id }))); }
+    catch (e) { if (!cFail(res, e)) throw e; }
   }));
   r.post("/api/portal/password", auth, wrap(async (req, res) => {
     const b = req.body || {};

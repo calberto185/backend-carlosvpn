@@ -61,6 +61,7 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     marketingOptOut: (telegram_id) => req("POST", "/api/bot/marketing/optout", { telegram_id }),
     checkCoupon: (telegram_id, code, plan_id) => req("POST", "/api/bot/coupon/check", { telegram_id, code, plan_id }),
     referral: (telegram_id, lang) => req("GET", `/api/bot/referral?telegram_id=${encodeURIComponent(telegram_id)}&lang=${encodeURIComponent(lang || "")}`),
+    linkContact: (telegram_id, token, telegram_username) => req("POST", "/api/bot/contact-link", { telegram_id, token, telegram_username }),
     refAttach: (telegram_id, code) => req("POST", "/api/bot/referral/attach", { telegram_id, code }),
     faq: (lang) => req("GET", `/api/bot/faq?lang=${encodeURIComponent(lang || "")}`),
     quickReplies: () => req("GET", "/api/bot/quick-replies"),

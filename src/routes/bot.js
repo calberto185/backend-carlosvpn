@@ -489,6 +489,14 @@ function botRouter({ db, cfg, fetchImpl }) {
     if (!c) return res.status(404).json({ error: "not_registered" });
     res.json(await promo.referralInfo(db, cfg, c.id, { lang: langOf(req) }));
   }));
+  // Vincular Telegram / WhatsApp a una cuenta de mivpn (enlace de un solo uso que el cliente abrió desde la web).
+  r.post("/api/bot/contact-link", wrap(async (req, res) => {
+    const b = req.body || {};
+    const out = await require("../portal/contacts").linkFromBot(db, cfg, { channel: chan(req), token: b.token, telegram_id: isWa(req) ? null : b.telegram_id,
+      telegram_username: b.telegram_username, whatsapp: isWa(req) ? b.telegram_id : null });
+    if (out.ok) await audit(db, { user: null, ip: req.ip }, "portal_contact_link", null, { via: chan(req) });
+    res.json(out);
+  }));
   r.post("/api/bot/referral/attach", wrap(async (req, res) => {
     const c = await botClient(req, (req.body || {}).telegram_id);
     if (!c) return res.status(404).json({ error: "not_registered" });
