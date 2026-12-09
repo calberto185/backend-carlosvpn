@@ -145,6 +145,33 @@ async function listClients(db, { stage, tag, state, q, erased } = {}) {
   return rows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
+// Resumen del servicio de cada cliente para la lista: cuántas suscripciones vigentes, la que vence antes, plan y si es cortesía.
+// service: "active" | "grace" | "expired" | "suspended" | "none" (nunca tuvo o todas revocadas).
+async function serviceSummary(db, cfg, { now = Date.now() } = {}) {
+  const { phase } = require("../lib/lifecycle");
+  const plans = new Map((await db.collection("plans").find({}).toArray()).map((p) => [p.id, p]));
+  const out = {};
+  for (const s of await db.collection("subscriptions").find({}).toArray()) {
+    if (!s.client_id) continue;
+    const o = out[s.client_id] || (out[s.client_id] = { total: 0, live: 0, service: "none", next_expiry: null, plan: null, courtesy: false, provisional: false, last_expiry: null });
+    o.total++;
+    const ph = phase(cfg, s, now);
+    if (ph === "revoked") continue;
+    if (ph === "active" || ph === "grace") {
+      o.live++;
+      if (!o.next_expiry || new Date(s.expires_at) < new Date(o.next_expiry)) {
+        o.next_expiry = s.expires_at; const p = plans.get(s.plan_id);
+        o.plan = p ? (p.names && (p.names.es || p.names.en)) || p.id : s.plan_id || null;
+        o.courtesy = !!(s.no_expiry || (s.origin && s.origin.reason === "courtesy")); o.no_expiry = !!s.no_expiry; o.provisional = !!s.provisional;
+      }
+    }
+    if (!o.last_expiry || new Date(s.expires_at) > new Date(o.last_expiry)) o.last_expiry = s.expires_at;
+    const rank = { active: 4, grace: 3, suspended: 2, expired: 1, none: 0 };
+    if (rank[ph] > rank[o.service]) o.service = ph;
+  }
+  return out;
+}
+
 const getClient = (db, id) => db.collection("clients").findOne({ id });
 
 // Suscripciones del cliente (sin exponer enlaces completos).
@@ -162,4 +189,4 @@ async function linkSubscription(db, clientId, subId) {
 // Lo que ve el panel: nunca el hash de la contraseña web ni las claves de acceso; solo el estado.
 const present = ({ _id, portal, portal_keys, ...c }) => ({ ...c, portal_status: { enabled: !!(portal && portal.password_hash), must_change: !!(portal && portal.must_change), set_at: (portal && portal.set_at) || null, mfa: !!(portal && portal.mfa && portal.mfa.enabled) } });
 
-module.exports = { STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present, CHANNELS, DEVICES };
+module.exports = { serviceSummary, STAGES, STATES, SOURCES, createClient, updateClient, addNote, listClients, getClient, clientSubscriptions, linkSubscription, present, CHANNELS, DEVICES };

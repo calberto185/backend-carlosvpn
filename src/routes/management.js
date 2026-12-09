@@ -184,7 +184,13 @@ function managementRouter({ db, cfg, fetchImpl }) {
   const cid = (req) => req.user && req.user.id;
   r.get("/api/clients", requirePerm("clients", "view"), wrap(async (req, res) => {
     const { stage, tag, state, q, erased } = req.query;
-    res.json({ clients: (await clients.listClients(db, { stage, tag, state, q, erased })).map(clients.present) });
+    const svc = await clients.serviceSummary(db, cfg);
+    const none = { total: 0, live: 0, service: "none", next_expiry: null, plan: null, courtesy: false };
+    let rows = (await clients.listClients(db, { stage, tag, state, q, erased })).map((c) => ({ ...clients.present(c), svc: svc[c.id] || none }));
+    // ?service=active|grace|expired|suspended|none|with (con servicio vigente: activa o en gracia)
+    const f = String(req.query.service || "");
+    if (f === "with") rows = rows.filter((c) => c.svc.live > 0); else if (f) rows = rows.filter((c) => c.svc.service === f);
+    res.json({ clients: rows });
   }));
   r.get("/api/clients/:id", requirePerm("clients", "view"), wrap(async (req, res) => {
     const c = await clients.getClient(db, req.params.id);
