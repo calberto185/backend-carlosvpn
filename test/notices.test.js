@@ -93,10 +93,11 @@ test("aviso de mantenimiento a un servidor: llega por push y por su canal prefer
   const st = (await notices.get(db, n.id)).stats;
   assert.equal(st.push.sent, 1); assert.equal(st.push.failed, 1);
   // Banner en Happ y en mivpn mientras dure
-  const ann = await notices.announceFor(db, cfg, { client_id: "c1" });
+  const during = start.getTime() + 30 * 60e3; // dentro de la ventana del aviso (no depende del día en que se corre)
+  const ann = await notices.announceFor(db, cfg, { client_id: "c1" }, { now: during });
   assert.match(ann, /^🛠 Техработы: Перезапускаем сервер\./); assert.ok(ann.length <= 200);
-  assert.equal(await notices.announceFor(db, cfg, { client_id: "c5" }), null);
-  const mine = await notices.forClient(db, cfg, { id: "c2", lang: "es" });
+  assert.equal(await notices.announceFor(db, cfg, { client_id: "c5" }, { now: during }), null);
+  const mine = await notices.forClient(db, cfg, { id: "c2", lang: "es" }, { now: during });
   assert.equal(mine.length, 1); assert.equal(mine[0].title, "🛠 Mantenimiento");
   // «Ya terminó»: deja de verse y los mismos clientes reciben «servicio restablecido» (en su idioma)
   const f = await notices.resolve(db, cfg, n.id, {}, { fetchImpl, wait: true });

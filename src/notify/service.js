@@ -50,7 +50,7 @@ function message(cfg, sub, client, k, now = Date.now(), { planDays = 0, tz = "UT
   const vars = { brand: lang === "ru" ? cfg.brandNameRu : cfg.brandName, label: sub.label || client.name || "VPN", date: fday(exp, tz, lang), until: fday(exp + graceMs(cfg), tz, lang), n: Math.max(0, Math.ceil((exp - now) / DAY)) };
   // Enlace directo para renovar esta suscripción en mivpn (ya elige el plan y «sumar días»); si no hay mivpn, el de .env.
   const portal = String(cfg.portalUrl || "").replace(/\/+$/, "");
-  const renew = portal ? `${portal}/comprar?plan=${encodeURIComponent(sub.plan_id || "")}&renew=${encodeURIComponent(sub.id)}` : cfg.renewUrl || cfg.supportUrl;
+  const renew = portal ? `${portal}/comprar?plan=${encodeURIComponent(require("../admin/planChange").renewPlanId(sub))}&renew=${encodeURIComponent(sub.id)}` : cfg.renewUrl || cfg.supportUrl;
   const out = render(lang, kind, vars, renew);
   // Qué cubrirá el pago si renueva ahora (misma regla que al confirmar: no hay sorpresas después).
   if (planDays) {
@@ -92,7 +92,8 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
     if (!client || client.state === "bloqueado") continue;
     const tz = tzOf(cfg, client);
     if (!inHours(cfg, tz, now)) continue; // de madrugada no: se envía en la próxima vuelta dentro de su horario
-    const plan = sub.plan_id ? await db.collection("plans").findOne({ id: sub.plan_id }) : null;
+    const pid = require("../admin/planChange").renewPlanId(sub); // si bajará de plan al renovar, ya con el nuevo
+    const plan = pid ? await db.collection("plans").findOne({ id: pid }) : null;
     const msg = courtesy ? courtesyMessage(cfg, sub, client, tz) : message(cfg, sub, client, k, now, { planDays: (plan && plan.duration_days) || 0, tz });
     const base = `${sub.id}|${sub.expires_at}|${k}`;
     // Push del navegador (si activó las notificaciones en mivpn): una vez por aviso.
@@ -117,6 +118,7 @@ async function enqueueDue(db, cfg, { now = Date.now() } = {}) {
 // Avisa al cliente, por el canal por el que compró (telegram/whatsapp), que su pago se entregó o se rechazó. Una vez por orden y evento.
 async function enqueueOrderEvent(db, cfg, payment, event, { now = Date.now() } = {}) {
   if (!payment || !["telegram", "whatsapp"].includes(payment.source)) return null;
+  if (payment.renew_mode === "upgrade" && event === "delivered") return null; // el cambio de plan avisa por su cuenta
   const client = await db.collection("clients").findOne({ id: payment.client_id });
   const to = client && (payment.source === "telegram" ? client.telegram_id : client.whatsapp);
   if (!to) return null;

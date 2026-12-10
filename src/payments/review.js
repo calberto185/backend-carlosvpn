@@ -90,6 +90,7 @@ async function decide(db, p, pol, alerts) {
   if (h.rejections >= pol.max_rejections) return { grant: false, why: "rejections" };
   const trusted = h.paid > 0 && h.rejections === 0;
   const mode = p.renew_mode || (p.subscription_id ? "keep" : "new");
+  if (mode === "upgrade") return { grant: false, why: "upgrade" }; // ya tiene servicio: el plan se cambia al confirmar
   if (mode === "keep" && !(trusted && pol.trusted_full)) return { grant: false, why: "keep_untrusted" }; // ya tiene su suscripción: espera la revisión
   return { grant: true, tier: trusted && pol.trusted_full ? "full" : "trial", mode };
 }
