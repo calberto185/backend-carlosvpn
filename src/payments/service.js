@@ -26,7 +26,7 @@ const period = require("./period");
 const { emit } = require("../lib/events");
 // Aviso en tiempo real (panel y área del cliente) de que una orden cambió. Solo ids, nunca datos.
 const changed = (p, action) => { if (p) emit("payment", { payment_id: p.id, client_id: p.client_id, action }); };
-const RENEW_MODES = ["new", "keep", "replace"];
+const RENEW_MODES = ["new", "keep", "replace", "upgrade"]; // upgrade: pagar la diferencia para subir de plan (misma suscripción)
 
 const pick = (obj, lang, fallback = "es") => (obj && (obj[lang] || obj.en || obj[fallback] || obj[Object.keys(obj)[0]])) || "";
 
@@ -134,8 +134,19 @@ async function createOrder(db, cfg, input, ctx = {}) {
   }
 
   // Precio y ajustes acordados (solo el admin, p. ej. plan personalizado): sustituyen al precio del plan y no llevan descuento.
-  const manual = ctx.manual || null;
+  let manual = ctx.manual || null;
   if (manual && automatic) throw err("El precio acordado solo se usa con métodos manuales (no con pasarelas)");
+  // Subir de plan: se cobra solo la diferencia por los días que le quedan (ver admin/planChange.js).
+  let upgrade = null;
+  if (mode === "upgrade") {
+    if (automatic) throw err("El cambio de plan se cobra con métodos manuales");
+    const q = await require("../admin/planChange").quote(db, cfg, renew, plan, { country });
+    if (q.direction !== "up") throw err("Ese plan no es superior: bájalo al renovar");
+    const amount = manual && manual.amount ? Number(manual.amount) : q.amount;
+    if (!(amount > 0)) throw err("No se pudo calcular la diferencia: indica el monto a mano");
+    manual = { amount, currency: (manual && manual.currency) || q.currency, days: null };
+    upgrade = { from_plan: q.from_plan, to_plan: q.to_plan, days_left: q.days_left, computed: q.amount };
+  }
   const price = manual && manual.amount ? { amount: manual.amount, currency: manual.currency } : !automatic ? plans.priceFor(plan, country) : method.type === "mercadopago" ? await localPrice(db, plan, country, (cfg.mercadopago && cfg.mercadopago.currency) || "PEN") : await gatewayUsdPrice(db, plan, country);
   if (!(price.amount > 0)) throw err("Ese plan todavía no tiene precio (fíjalo en Planes)");
   // Descuento: el cupón escrito, uno personal (oferta de renovación) o el de referido en su primera compra; el mayor.
@@ -144,13 +155,14 @@ async function createOrder(db, cfg, input, ctx = {}) {
   const now = new Date();
   const payment = {
     id: crypto.randomUUID(), client_id: known ? known.id : null, plan_id: plan.id,
-    plan_snapshot: { names: plan.names, duration_days: (manual && manual.days) || plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
-    ...(manual ? { custom: { amount: !!manual.amount, days: manual.days || null, hwid_limit: manual.hwid_limit ?? null, traffic_gb: manual.traffic_gb ?? null } } : {}),
+    plan_snapshot: { names: plan.names, duration_days: upgrade ? 0 : (manual && manual.days) || plan.duration_days, hwid_limit: plan.hwid_limit, traffic: plan.traffic },
+    ...(upgrade ? { upgrade } : {}),
+    ...(manual && !upgrade ? { custom: { amount: !!manual.amount, days: manual.days || null, hwid_limit: manual.hwid_limit ?? null, traffic_gb: manual.traffic_gb ?? null } } : {}),
     country, amount: discount ? discount.amount : money(price.amount), currency: price.currency,
     list_amount: money(price.amount), discount: discount || null,
     method_id: method.id, method_type: method.type,
     method_snapshot: { names: method.names, details: method.details || {}, instructions: method.instructions || {} },
-    renew_mode: mode, subscription_id: mode === "keep" ? renew.id : null, replaces_subscription_id: mode === "replace" ? renew.id : null,
+    renew_mode: mode, subscription_id: mode === "keep" || mode === "upgrade" ? renew.id : null, replaces_subscription_id: mode === "replace" ? renew.id : null,
     state: "pending", fulfillment: "none", reference: "", evidence_url: "", note: String(input.note || "").slice(0, 500),
     lang, source: ctx.source || "directo", created_by: ctx.actor || null,
     expires_at: new Date(now.getTime() + (automatic ? 1 : cfg.paymentHoldHours || 24) * 3600e3),
@@ -248,7 +260,13 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
     const days = p.plan_snapshot.duration_days;
     const mode = p.renew_mode || (p.subscription_id ? "keep" : "new"); // órdenes anteriores a los modos
     let sub;
-    if (mode === "keep") {
+    if (mode === "upgrade") {
+      // Pagó la diferencia: el plan nuevo se aplica a la misma suscripción (mismo enlace) y su vencimiento no cambia.
+      const out = await require("../admin/planChange").apply(db, cfg, p.subscription_id, p.plan_id, { by: "pago", reason: "upgrade", payment_id: id, fetchImpl });
+      if (out.panel_failed) throw new Error("No se pudo actualizar el plan en el panel");
+      sub = out.subscription;
+      await db.collection("payments").updateOne({ id }, { $set: { period: { from: new Date().toISOString(), to: sub.expires_at, used_days: 0, carry_days: 0, reason: "upgrade" } } });
+    } else if (mode === "keep") {
       // Reintento seguro: la suma de días se aplica una sola vez (se guarda el vencimiento resultante en la orden).
       let reactivated = false;
       if (p.keep_expires_at) sub = await ops.getSubscriptionById(db, p.subscription_id);
@@ -263,6 +281,13 @@ async function fulfill(db, cfg, id, { fetchImpl } = {}) {
       if (p.keep_reactivated) reactivated = true;
       const sync = await remna.syncExpiry(db, cfg, sub, { reactivated, fetchImpl });
       if (sync.failed.length) throw new Error(`No se pudo actualizar el panel: ${sync.failed.map((f) => f.error).join("; ").slice(0, 200)}`);
+      // Renovó con otro plan (o con el que tenía programado al bajar): el plan nuevo se aplica a la misma suscripción.
+      const cur = await ops.getSubscriptionById(db, sub.id);
+      if (cur && p.plan_id && cur.plan_id !== p.plan_id && !p.plan_applied) {
+        await require("../admin/planChange").apply(db, cfg, sub.id, p.plan_id, { by: "pago", reason: "renewal", payment_id: id, fetchImpl });
+        await db.collection("payments").updateOne({ id }, { $set: { plan_applied: true } });
+        sub = await ops.getSubscriptionById(db, sub.id);
+      } else if (cur && cur.pending_plan) await db.collection("subscriptions").updateOne({ id: sub.id }, { $set: { pending_plan: null } }); // renovó el mismo: se queda en su plan
       // Renovación con ajustes acordados (dispositivos / GB): se aplican a la misma suscripción.
       if (p.custom && (p.custom.hwid_limit != null || p.custom.traffic_gb != null) && !p.custom_applied) {
         await require("../admin/subEdit").editSubscription(db, cfg, sub.id, { hwid_limit: p.custom.hwid_limit ?? undefined, traffic_gb: p.custom.traffic_gb ?? undefined }, { by: "pago", fetchImpl });

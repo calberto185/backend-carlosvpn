@@ -130,6 +130,54 @@ function remnaRouter({ db, cfg, fetchImpl }) {
     try { const next = await require("../admin/courtesy").setNoExpiry(db, cfg, s.id, on, opts); await audit(db, req, "subscription_no_expiry", s.id, { on }); res.json({ subscription: ops.presentSubscription(next, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) }); }
     catch (e) { if (e.code === "VALIDATION") return bad(res, e.message); throw e; }
   }));
+  // ---- Cambiar de plan conservando la suscripción (mismo enlace y dispositivos registrados; ver admin/planChange.js) ----
+  const pc = require("../admin/planChange");
+  const pcFail = (res, e) => (e.code === "VALIDATION" ? bad(res, e.message) : e.code === "NOT_FOUND" ? res.status(404).json({ error: "not_found" }) : null);
+  r.get("/api/subscriptions/:id/plan-quote", requirePerm("subscriptions", "view"), wrap(async (req, res) => {
+    try { res.json(await pc.quote(db, cfg, req.params.id, String(req.query.plan_id || ""))); } catch (e) { if (!pcFail(res, e)) throw e; }
+  }));
+  // mode: "charge" (subir: orden por la diferencia) · "renewal" (al renovar) · "free" (ahora, sin cobro: solo admin)
+  r.post("/api/subscriptions/:id/change-plan", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
+    const b = req.body || {};
+    const s = await sub(req, res); if (!s) return;
+    const by = (req.user && (req.user.name || req.user.email)) || "";
+    try {
+      if (b.mode === "free") {
+        if (!(req.user && req.user.role === "admin")) return res.status(403).json({ error: "forbidden", message: "Cambiar el plan sin cobro es solo para el administrador" });
+        const out = await pc.apply(db, cfg, s.id, b.plan_id, { by, reason: "free", notify: b.notify !== false, fetchImpl });
+        await audit(db, req, "subscription_plan_change", s.id, { to: b.plan_id, mode: "free", panel_failed: out.panel_failed });
+        return res.json({ subscription: ops.presentSubscription(out.subscription, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }), panel_failed: out.panel_failed, devices: out.devices, over: out.over });
+      }
+      if (b.mode === "renewal") {
+        const out = await pc.schedule(db, cfg, s.id, b.plan_id, { by, notify: b.notify !== false });
+        await audit(db, req, "subscription_plan_schedule", s.id, { to: b.plan_id });
+        return res.json({ subscription: ops.presentSubscription(out.subscription, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) });
+      }
+      if (b.mode === "charge") {
+        if (!(await require("../auth/roles").roleCan(db, req.user.role, "payments", "create"))) return res.status(403).json({ error: "forbidden", message: "Tu rol no puede crear cobros" });
+        const client = s.client_id ? await db.collection("clients").findOne({ id: s.client_id }) : null;
+        if (!client) return bad(res, "La suscripción no tiene cliente: no se puede cobrar");
+        const amount = b.amount === undefined || b.amount === null || b.amount === "" ? null : Math.round(Number(b.amount) * 100) / 100;
+        if (amount != null && !(amount > 0 && amount < 1e6)) return bad(res, "Monto inválido");
+        const order = await require("../payments/service").createOrder(db, cfg, { plan_id: b.plan_id, country: b.country || client.country, method_id: b.method_id, client_id: client.id,
+          subscription_id: s.id, renew_mode: "upgrade", lang: client.lang }, { actor: by, source: "admin", fetchImpl, ...(amount ? { manual: { amount, currency: String(b.currency || "").toUpperCase() || undefined } } : {}) });
+        await audit(db, req, "subscription_plan_charge", s.id, { to: b.plan_id, payment: order.id, amount: order.amount });
+        // Al cliente: cuánto pagar y dónde (su pedido en mivpn).
+        if (b.notify !== false) {
+          const portal = String(cfg.portalUrl || "").replace(/\/+$/, "");
+          const to = await require("../admin/plans").getPlan(db, b.plan_id);
+          await require("../notify/subChange").notifySubChange(db, cfg, s, "planDue", { to: (to.names && (to.names.es || to.names.en)) || to.id, devices: to.hwid_limit, n: order.upgrade.days_left,
+            amount: `${order.amount} ${order.currency}`, url: portal ? `${portal}/pedido/${order.id}` : "" }).catch(() => null);
+        }
+        return res.status(201).json({ payment: require("../payments/service").present(order) });
+      }
+      return bad(res, "mode: charge | renewal | free");
+    } catch (e) { if (!pcFail(res, e)) throw e; }
+  }));
+  r.delete("/api/subscriptions/:id/pending-plan", requirePerm("subscriptions", "update"), wrap(async (req, res) => {
+    try { const s = await pc.cancelScheduled(db, req.params.id); await audit(db, req, "subscription_plan_unschedule", s.id); res.json({ subscription: ops.presentSubscription(s, { publicBaseUrl: cfg.publicBaseUrl, full: true, cfg }) }); }
+    catch (e) { if (!pcFail(res, e)) throw e; }
+  }));
   // Corrige el vencimiento en los paneles para que coincida con el del sistema (+ días de gracia).
   r.post("/api/subscriptions/:id/sync-expiry", requirePerm("subscriptions", "update"), guarded(async (req, res) => {
     const s = await sub(req, res); if (!s) return;
