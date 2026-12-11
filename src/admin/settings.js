@@ -13,7 +13,8 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 const CONTROL_BUT_NL = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 const HTTP_URL = /^https?:\/\/[^\s<>"']+$/;
 
-const EMPTY = { sub_title: "", support_url: "", profile_web_url: "", announce: {}, happ_theme_mode: "none", happ_theme: null, happ_list: "user", apps: {} };
+const TITLE_MODES = ["name", "brand"]; // name: «Marca · Nombre del cliente» (por defecto) · brand: solo la marca
+const EMPTY = { sub_title: "", sub_title_mode: "name", support_url: "", profile_web_url: "", announce: {}, happ_theme_mode: "none", happ_theme: null, happ_list: "user", apps: {} };
 // Enlaces de descarga de la app que van en el mensaje de acceso al cliente (Happ). Las tiendas cambian a menudo
 // (en Rusia Apple retira y vuelve a publicar Happ con otro nombre), por eso se editan desde Ajustes; vacío = el de abajo.
 // Fuente: sitio oficial de Happ (happ.su / happ.info), diciembre de 2026.
@@ -106,7 +107,7 @@ function cleanTheme(v) {
 
 function present(doc) {
   if (!doc) return { ...EMPTY, updatedAt: null, updatedBy: null };
-  return { sub_title: doc.sub_title || "", support_url: doc.support_url || "", profile_web_url: doc.profile_web_url || "", announce: { ...(doc.announce || {}) }, happ_theme_mode: THEME_MODES.includes(doc.happ_theme_mode) ? doc.happ_theme_mode : "none", happ_theme: doc.happ_theme || null, happ_list: LIST_MODES.includes(doc.happ_list) ? doc.happ_list : "user", apps: { ...(doc.apps || {}) }, updatedAt: doc.updatedAt || null, updatedBy: doc.updatedBy || null };
+  return { sub_title: doc.sub_title || "", sub_title_mode: TITLE_MODES.includes(doc.sub_title_mode) ? doc.sub_title_mode : "name", support_url: doc.support_url || "", profile_web_url: doc.profile_web_url || "", announce: { ...(doc.announce || {}) }, happ_theme_mode: THEME_MODES.includes(doc.happ_theme_mode) ? doc.happ_theme_mode : "none", happ_theme: doc.happ_theme || null, happ_list: LIST_MODES.includes(doc.happ_list) ? doc.happ_list : "user", apps: { ...(doc.apps || {}) }, updatedAt: doc.updatedAt || null, updatedBy: doc.updatedBy || null };
 }
 
 async function getGeneral(db, { fresh = false } = {}) {
@@ -121,6 +122,7 @@ async function getGeneral(db, { fresh = false } = {}) {
 async function updateGeneral(db, patch = {}, by = null) {
   const set = {};
   if (patch.sub_title !== undefined) set.sub_title = cleanTitle(patch.sub_title);
+  if (patch.sub_title_mode !== undefined) { if (!TITLE_MODES.includes(patch.sub_title_mode)) throw err(`Modo del título no válido (válidos: ${TITLE_MODES.join(", ")})`); set.sub_title_mode = patch.sub_title_mode; }
   if (patch.support_url !== undefined) set.support_url = cleanUrl(patch.support_url, "Enlace de soporte");
   if (patch.profile_web_url !== undefined) set.profile_web_url = cleanUrl(patch.profile_web_url, "Enlace del botón ⓘ");
   if (patch.announce !== undefined) set.announce = cleanAnnounce(patch.announce);
@@ -183,7 +185,7 @@ function listHeaders(mode) {
 function effective(cfg, s) {
   if (!s) return { ...cfg, apps: appsOf(null) };
   const d = defaults(cfg);
-  return { ...cfg, subTitle: s.sub_title || d.sub_title, supportUrl: s.support_url || d.support_url, profileWebUrl: s.profile_web_url || d.profile_web_url, announceByLang: { ...(s.announce || {}) }, happTheme: themeHeader(s), happList: listHeaders(s.happ_list), apps: appsOf(s) };
+  return { ...cfg, subTitle: s.sub_title || d.sub_title, subTitleMode: s.sub_title_mode || "name", supportUrl: s.support_url || d.support_url, profileWebUrl: s.profile_web_url || d.profile_web_url, announceByLang: { ...(s.announce || {}) }, happTheme: themeHeader(s), happList: listHeaders(s.happ_list), apps: appsOf(s) };
 }
 
-module.exports = { getGeneral, updateGeneral, defaults, effective, brandFor, appsOf, APP_KEYS, DEFAULT_APPS, MAX_TITLE, MAX_ANNOUNCE, THEME_MODES, LIST_MODES };
+module.exports = { TITLE_MODES, getGeneral, updateGeneral, defaults, effective, brandFor, appsOf, APP_KEYS, DEFAULT_APPS, MAX_TITLE, MAX_ANNOUNCE, THEME_MODES, LIST_MODES };

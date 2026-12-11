@@ -185,3 +185,17 @@ test("HAPP_ROUTING=off no envía la cabecera", async () => {
   assert.equal(r.headers.get("routing"), null);
   s.close();
 });
+
+test("título en la app: marca · nombre del cliente (y plan si tiene varias); modo «solo marca»", () => {
+  const { titleFor } = require("../src/aggregator/service");
+  const cfg = { ...CFG, subTitle: "Carlos VPN | КарлосВПН" };
+  const sub = { sub_token: "AbCdEfGh1234" };
+  const one = { name: "Margarita Salazar Ruiz", label: "Margarita Salazar Ruiz", many: false, plan: { es: "Personal", ru: "Личный" }, same_plan: false };
+  assert.equal(titleFor(cfg, "es", sub, one), "Carlos VPN · Margarita Salazar");
+  assert.equal(titleFor(cfg, "ru", sub, one), "КарлосВПН · Margarita Salazar");
+  assert.equal(titleFor(cfg, "es", sub, { ...one, label: "Casa" }), "Carlos VPN · Casa", "la etiqueta propia manda");
+  assert.equal(titleFor(cfg, "es", sub, { ...one, many: true }), "Carlos VPN · Margarita Salazar · Personal");
+  assert.equal(titleFor(cfg, "es", sub, { ...one, many: true, same_plan: true }), "Carlos VPN · Margarita Salazar · Personal · #AbCd");
+  assert.equal(titleFor({ ...cfg, subTitleMode: "brand" }, "es", sub, one), "Carlos VPN | КарлосВПН");
+  assert.equal(titleFor(cfg, "es", sub, { name: "", label: "" }), "Carlos VPN | КарлосВПН", "sin cliente: como siempre");
+});
