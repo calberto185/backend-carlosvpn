@@ -76,9 +76,30 @@ function managementRouter({ db, cfg, fetchImpl }) {
   })()).catch((e) => (e && e.checks ? res.status(400).json({ error: "validation", message: e.message, checks: e.checks }) : rwErr(e, res, next))));
   r.patch("/api/panels/:id", requirePerm("settings/servers", "update"), adminOnly, wrap(async (req, res) => {
     const b = req.body || {};
+    const before = await db.collection("panels").findOne({ id: req.params.id });
+    const oldSquads = [...((before && before.squad_uuids) || [])]; // copia antes de actualizar
     const p = await remna.updatePanel(db, cfg, req.params.id, b);
     await audit(db, req, "panel_update", p.id, { fields: Object.keys(b).filter((k) => !["api_token", "caddy_key"].includes(k)), token_replaced: !!b.api_token, caddy_replaced: !!b.caddy_key });
-    res.json({ panel: p });
+    // Squads cambiados: también a los clientes que ya existen (los añadidos se agregan, los quitados se retiran).
+    let squad_sync = null;
+    if (b.squad_uuids !== undefined) {
+      const now = ((await db.collection("panels").findOne({ id: p.id })) || {}).squad_uuids || [];
+      const added = now.filter((x) => !oldSquads.includes(x)), removed = oldSquads.filter((x) => !now.includes(x));
+      if (added.length || removed.length) {
+        try { squad_sync = await require("../admin/squadSync").syncSquads(db, cfg, p.id, { added, removed, fetchImpl }); }
+        catch (e) { squad_sync = { error: e.message }; }
+        await audit(db, req, "panel_squads_sync", p.id, { added: added.length, removed: removed.length, ...(squad_sync.error ? { error: squad_sync.error } : { updated: squad_sync.updated, failed: squad_sync.failed }) });
+      }
+    }
+    res.json({ panel: p, squad_sync });
+  }));
+  // Aplicar los squads del servidor a todos sus clientes ya existentes (no quita squads puestos a mano).
+  r.post("/api/panels/:id/sync-squads", requirePerm("settings/servers", "update"), adminOnly, wrap(async (req, res) => {
+    try {
+      const out = await require("../admin/squadSync").syncSquads(db, cfg, req.params.id, { fetchImpl });
+      await audit(db, req, "panel_squads_sync", req.params.id, { full: true, updated: out.updated, failed: out.failed });
+      res.json(out);
+    } catch (e) { if (e.code === "NOT_FOUND") return res.status(404).json({ error: e.message }); if (e.name === "RwError") return res.status(502).json({ error: e.message }); throw e; }
   }));
   r.delete("/api/panels/:id", requirePerm("settings/servers", "delete"), adminOnly, wrap(async (req, res) => {
     await remna.deletePanel(db, req.params.id);

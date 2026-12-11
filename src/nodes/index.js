@@ -13,7 +13,8 @@ const col = (db) => db.collection("node_agents");
 const sha = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const EVENTS = { exit_rotated: "🔁 IP de salida rotada", exit_failed: "⚠️ No se pudo rotar la IP de salida", entry_blocked: "🚫 IP de entrada BLOQUEADA desde Rusia",
-  entry_rotated: "✅ IP de entrada cambiada", entry_failed: "❌ No se pudo cambiar la IP de entrada", entry_ok: "✅ IP de entrada responde desde Rusia", info: "ℹ️ Nodo" };
+  entry_rotated: "✅ IP de entrada cambiada", entry_failed: "❌ No se pudo cambiar la IP de entrada", entry_ok: "✅ IP de entrada responde desde Rusia",
+  same_range: "⚠️ Entrada y salida en el mismo rango de IPs", info: "ℹ️ Nodo" };
 
 const view = ({ _id, key_hash, ...a }) => a;
 async function list(db) { return (await col(db).find({}).toArray()).sort((a, b) => String(a.name).localeCompare(String(b.name))).map(view); }
@@ -57,7 +58,9 @@ async function setDns(db, cfg, agent, ip, { fetchImpl = fetch } = {}) {
   const token = await dnsToken(db, cfg);
   if (!token) throw err("Falta el token de GoDaddy en el panel (Rotación de IPs → DNS)");
   const url = `https://api.godaddy.com/v1/domains/${encodeURIComponent(agent.domain)}/records/A/${encodeURIComponent(agent.record)}`;
-  const h = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" };
+  // Token personal (Bearer) o la pareja clásica «CLAVE:SECRETO» de developer.godaddy.com/keys (sso-key).
+  const auth = /^[^\s:]+:[^\s:]+$/.test(token) ? `sso-key ${token}` : `Bearer ${token}`;
+  const h = { Authorization: auth, "Content-Type": "application/json", Accept: "application/json" };
   const r = await fetchImpl(url, { method: "PUT", headers: h, body: JSON.stringify([{ data: ip, ttl: 600 }]), signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw err(`GoDaddy respondió ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`, "UPSTREAM");
   const g = await fetchImpl(url, { headers: h, signal: AbortSignal.timeout(20000) });
