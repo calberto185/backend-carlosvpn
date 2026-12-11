@@ -7,6 +7,22 @@ const settings = require("../admin/settings");
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
+// Título que ve el cliente en su app («Carlos VPN · Margarita»), para distinguir suscripciones del mismo proveedor.
+//  - la etiqueta de la suscripción si la pusiste (p. ej. «Casa», «Papá»); si no, el nombre del cliente (máx. 2 palabras);
+//  - si el cliente tiene varias suscripciones, se agrega el plan; si son del mismo plan, 4 caracteres de su enlace.
+// Modo «brand» (Ajustes): solo la marca, como antes.
+function titleFor(cfg, lang, sub, owner) {
+  const full = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
+  if (cfg.subTitleMode === "brand" || !owner) return full; // como siempre: el título tal cual está en Ajustes
+  const brand = settings.brandFor(full, lang) || cfg.brandName; // en ruso, la parte rusa («КарлосВПН»)
+  const who = String(owner.label && owner.label !== owner.name ? owner.label : owner.name.split(/\s+/).slice(0, 2).join(" ")).trim().slice(0, 24);
+  if (!who) return full; // sin cliente ni etiqueta: el título de siempre
+  const parts = [brand, who];
+  if (owner.many && owner.plan) parts.push(String(owner.plan[lang] || owner.plan.es || owner.plan.en || Object.values(owner.plan)[0] || "").slice(0, 20));
+  if (owner.many && owner.same_plan) parts.push(`#${String(sub.sub_token || sub.id).slice(0, 4)}`);
+  return parts.filter(Boolean).join(" · ").slice(0, 60);
+}
+
 // Interpreta "upload=1; download=2; total=3; expire=4" del panel.
 function parseUserInfo(v) {
   const o = { upload: 0, download: 0, total: 0, expire: 0 };
@@ -30,7 +46,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const cfg = settings.effective(envCfg, st);
   const found = await repo.getByToken(token);
   if (!found) return { status: 404, json: { error: "not_found" } };
-  const { sub, panels } = found;
+  const { sub, panels, owner } = found;
   const lang = resolveLocale({ userLang: sub.language, queryLang: locale, defaultLocale: cfg.defaultLocale });
 
   const expiresMs = sub.expires_at ? new Date(sub.expires_at).getTime() : 0;
@@ -38,7 +54,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   if (sub.status !== "active" || pastGrace) {
     if (cfg.expiredResponse === "403") return { status: 403, json: { error: "inactive", message: t(lang, "sub.inactive") } };
     const kind = sub.status === "revoked" ? "revoked" : (pastGrace || sub.suspended_reason === "expired") ? "expired" : "suspended";
-    return inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs });
+    return inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs, owner });
   }
 
   const wanted = detectFormat(userAgent, query);
@@ -72,7 +88,7 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
   const total = hasQuota ? info.reduce((s, i) => s + i.total, 0) : 0; // 0 = sin cuota/ilimitado
   const expire = expiresMs ? Math.floor(expiresMs / 1000) : 0;
 
-  const title = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const title = titleFor(cfg, lang, sub, owner);
   const out = {
     "content-type": merged.contentType,
     "profile-title": `base64:${b64(title)}`,
@@ -107,11 +123,11 @@ async function buildSubscription({ token, userAgent, headers, query, repo, provi
 
 // Suscripción que no debe dar servicio: 200 con servidores-mensaje en el formato del cliente,
 // anuncio en su idioma y botón de renovar. Así la app reemplaza los servidores viejos por el aviso.
-function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs }) {
+function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs, owner }) {
   const { info, names, link } = noticeTexts(kind, lang, cfg);
   const fmt = detectFormat(userAgent, query);
   const { body, contentType } = placeholderBody(fmt, names);
-  const title = cfg.subTitle || `${cfg.brandName} | ${cfg.brandNameRu}`;
+  const title = titleFor(cfg, lang, sub, owner);
   const out = {
     "content-type": contentType,
     "profile-title": `base64:${b64(title)}`,
@@ -138,4 +154,4 @@ function inactiveResponse({ kind, sub, lang, cfg, userAgent, query, expiresMs })
   return { status: 200, headers: out, body };
 }
 
-module.exports = { buildSubscription, parseUserInfo };
+module.exports = { titleFor, buildSubscription, parseUserInfo };
