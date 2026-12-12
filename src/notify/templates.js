@@ -93,18 +93,21 @@ const T = {
     subjPre: "আপনার সাবস্ক্রিপশন শিগগিরই শেষ হচ্ছে", subjPost: "আপনার সাবস্ক্রিপশন শেষ হয়েছে",
   },
 };
-const fill = (s, v) => Object.entries(v).reduce((a, [k, x]) => a.split(`{${k}}`).join(String(x)), s);
+// Rellena {variables} (en un texto editado con formato, los valores se escapan). Lo editado en el panel va encima de T.
+const { fill } = require("../messaging/rich");
+const tpl = require("../messaging/templates");
+tpl.register("notify", T);
 
 // kind: "pre" | "post" | "final"
 function render(lang, kind, vars, renewUrl) {
-  const t = T[lang] || T.en;
+  const t = tpl.table("notify", T, lang);
   const renew = renewUrl ? fill(t.renewUrl, { url: renewUrl }) : t.renewNone;
   return { subject: `${vars.brand}: ${kind === "pre" ? t.subjPre : t.subjPost}`, text: fill(t[kind], { ...vars, renew }).trim() };
 }
 
 // Avisos de una orden: kind "delivered" | "renewed" | "rejected". vars: brand, label, date, url, note(bool), reason
 function renderOrder(lang, kind, vars, renewUrl) {
-  const t = T[lang] || T.en;
+  const t = tpl.table("notify", T, lang);
   const renew = renewUrl ? fill(t.renewUrl, { url: renewUrl }) : t.renewNone;
   const note = vars.replaced ? t.replacedNote : "";
   const reason = vars.reason ? `. ${fill(t.reasonLine, { r: vars.reason })}` : "";
@@ -112,6 +115,6 @@ function renderOrder(lang, kind, vars, renewUrl) {
 }
 
 // Texto suelto de la tabla (p. ej. credit, usedNote).
-const renderText = (lang, key, vars) => fill((T[lang] || T.en)[key] || T.es[key] || "", vars);
+const renderText = (lang, key, vars) => fill(tpl.table("notify", T, lang)[key] || T.es[key] || "", vars);
 
 module.exports = { render, renderOrder, renderText, LANGS: Object.keys(T) };

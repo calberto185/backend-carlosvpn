@@ -44,7 +44,9 @@ const T = {
     devices: "📱 ডিভাইস", traffic: "📶 ট্রাফিক", name: "🏷 নাম", unlimited: "সীমাহীন", subject: "আপনার সাবস্ক্রিপশনে পরিবর্তন", tail: "সংযোগ না হলে অ্যাপে সাবস্ক্রিপশন আপডেট করুন।" },
 };
 const LOC = { es: "es-PE", en: "en-GB", ru: "ru-RU", zh: "zh-CN", ar: "ar", hi: "hi-IN", bn: "bn-BD" };
-const fill = (s, v) => Object.entries(v).reduce((a, [k, x]) => a.split(`{${k}}`).join(String(x)), s);
+const { fill } = require("../messaging/rich"); // en un texto editado con formato, los valores se escapan
+const tpl = require("../messaging/templates");
+tpl.register("subchg", T);
 const digits = (v) => String(v || "").replace(/\D/g, "");
 
 // vars: { n, changes: [{ field: "devices"|"traffic"|"name", from, to }], gb }
@@ -53,7 +55,7 @@ async function notifySubChange(db, cfg, sub, kind, vars = {}, { now = Date.now()
   const c = await db.collection("clients").findOne({ id: sub.client_id });
   if (!c || c.state === "bloqueado") return [];
   const lang = normalize(c.lang) || normalize(sub.language) || cfg.defaultLocale || "es";
-  const t = T[lang] || T.en;
+  const t = tpl.table("subchg", T, lang); // con lo editado en el panel (Mensajes → Plantillas)
   const tz = c.timezone || "UTC";
   const date = (() => { try { return new Date(sub.expires_at).toLocaleDateString(LOC[lang] || lang, { timeZone: tz, day: "numeric", month: "short", year: "numeric" }); } catch { return String(sub.expires_at).slice(0, 10); } })();
   const show = (field, v) => (field === "traffic" ? (v == null || v === 0 ? t.unlimited : `${v} GB`) : field === "devices" ? (v === 0 ? t.unlimited : String(v)) : String(v || "—"));

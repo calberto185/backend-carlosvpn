@@ -5,6 +5,7 @@
 //  - Cada mensaje lleva cómo darse de baja (botón en los bots; enlace en el correo).
 // Los envíos van por la cola de avisos (outbox), así los bots y el correo los entregan a su ritmo y con reintentos.
 const crypto = require("crypto");
+const rich = require("../messaging/rich");
 const { phase } = require("../lib/lifecycle");
 const { LOCALES } = require("../i18n");
 const { smtpReady } = require("../notify/email");
@@ -54,8 +55,10 @@ function clean(b, cur = {}) {
     const m = {};
     for (const [l, v] of Object.entries(b.messages || {})) {
       if (!LOCALES.includes(l)) throw err(`Idioma desconocido: ${l}`);
-      const text = String((v && v.text) || "").replace(/\r\n?/g, "\n").trim(), subject = String((v && v.subject) || "").trim();
-      if (text.length > 3000) throw err(`Mensaje demasiado largo (${l}): máx. 3000 caracteres`);
+      // Texto plano o con formato (editor del panel: se sanea; el límite cuenta el texto, no las etiquetas).
+      const raw = String((v && v.text) || "");
+      const text = rich.isRich(raw) ? (rich.toPlain(raw).trim() ? rich.toRich(raw) : "") : raw.replace(/\r\n?/g, "\n").trim(), subject = String((v && v.subject) || "").trim();
+      if (rich.toPlain(text).length > 3000 || text.length > 20000) throw err(`Mensaje demasiado largo (${l}): máx. 3000 caracteres`);
       if (subject.length > 150 || /[\r\n]/.test(subject)) throw err(`Asunto inválido (${l})`);
       if (text) m[l] = { text, subject };
     }
@@ -123,8 +126,8 @@ function messageFor(camp, c) {
   const lang = m[c.lang] ? c.lang : m[camp.default_lang] ? camp.default_lang : Object.keys(m)[0];
   const msg = m[lang] || { text: "", subject: "" };
   const first = String(c.name || "").trim().split(/\s+/)[0] || "";
-  const fill = (s) => s.replace(/\{name\}/g, first).replace(/\s+([,.!?])/g, "$1");
-  return { lang, text: fill(msg.text), subject: fill(msg.subject || "") || fill(msg.text).split("\n")[0].slice(0, 80) };
+  const fill = (s) => s.replace(/\{name\}/g, rich.isRich(s) ? rich.esc(first) : first).replace(/\s+([,.!?])/g, "$1");
+  return { lang, text: fill(msg.text), subject: fill(msg.subject || "") || rich.toPlain(fill(msg.text)).split("\n")[0].slice(0, 80) };
 }
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#2563eb">$1</a>');
@@ -188,9 +191,9 @@ async function test(db, cfg, id, { now = Date.now() } = {}) {
   const c = await get(db, id); ready(c);
   const m = messageFor(c, { lang: c.default_lang, name: "Carlos" });
   const items = [];
-  const base = (channel, to, extra) => ({ id: crypto.randomUUID(), key: `promotest|${c.id}|${channel}|${to}|${now}`, kind: "promo", k: 0, channel, to: String(to), lang: m.lang, subject: `[PRUEBA] ${m.subject}`, text: `🧪 PRUEBA · ${c.name}\n\n${m.text}`, sub_id: null, client_id: null, campaign_id: null, meta: { test: true }, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
+  const base = (channel, to, extra) => ({ id: crypto.randomUUID(), key: `promotest|${c.id}|${channel}|${to}|${now}`, kind: "promo", k: 0, channel, to: String(to), lang: m.lang, subject: `[PRUEBA] ${m.subject}`, text: rich.prepend(`🧪 PRUEBA · ${c.name}`, m.text), sub_id: null, client_id: null, campaign_id: null, meta: { test: true }, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
   for (const a of adminNotify.staff(cfg)) if (c.channels.includes(a.channel)) items.push(base(a.channel, a.to));
-  if (c.channels.includes("email") && smtpReady(cfg)) for (const to of cfg.adminEmails || []) items.push(base("email", to, { html: emailHtml(cfg, m.text, m.lang, null) }));
+  if (c.channels.includes("email") && smtpReady(cfg)) for (const to of cfg.adminEmails || []) items.push(base("email", to, {})); // la plantilla de marca la pone el envío de correo
   for (const d of items) await db.collection("outbox").insertOne(d);
   for (const ch of new Set(items.map((d) => d.channel))) emit("outbox", { channel: ch });
   return { queued: items.length, channels: [...new Set(items.map((d) => d.channel))] };
@@ -208,7 +211,7 @@ async function launch(db, cfg, id, { now = Date.now() } = {}) {
     const m = messageFor(c, t.client), unsub = unsubUrl(cfg, t.client.id);
     for (const s of t.sends) {
       const doc = { id: crypto.randomUUID(), key: `promo|${c.id}|${t.client.id}|${s.channel}`, kind: "promo", k: 0, channel: s.channel, to: s.to, lang: m.lang,
-        subject: m.subject, text: m.text, html: s.channel === "email" ? emailHtml(cfg, m.text, m.lang, unsub) : null, sub_id: null, client_id: t.client.id, campaign_id: c.id,
+        subject: m.subject, text: m.text, html: null /* correo: plantilla de marca al enviar (con «darse de baja»: meta.unsub) */, sub_id: null, client_id: t.client.id, campaign_id: c.id,
         meta: { unsub }, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
       try { await db.collection("outbox").insertOne(doc); n++; } catch (e) { if (e && e.code !== 11000) throw e; }
     }

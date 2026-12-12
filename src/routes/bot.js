@@ -52,7 +52,12 @@ function botRouter({ db, cfg, fetchImpl }) {
   // Avisos pendientes para un canal: el bot los reclama, los envía y confirma. Si no confirma, se reintentan solos.
   r.post("/api/bot/outbox/claim", wrap(async (req, res) => {
     const b = req.body || {};
-    res.json({ items: await notify.claim(db, { channel: b.channel, limit: b.limit }) });
+    const items = await notify.claim(db, { channel: b.channel, limit: b.limit });
+    // Formato de marca para Telegram/WhatsApp (it.fmt). Un texto con formato que se quede sin fmt va como texto plano.
+    await require("../messaging/chat").formatAll(db, cfg, items);
+    const rich = require("../messaging/rich");
+    for (const it of items) if (!it.fmt && rich.isRich(it.text)) it.text = rich.toPlain(it.text);
+    res.json({ items });
   }));
   r.post("/api/bot/outbox/:id/ack", wrap(async (req, res) => {
     const b = req.body || {};

@@ -71,6 +71,7 @@ async function main() {
   await require("./admin/apps").seed(db); // apps recomendadas por defecto (solo la primera vez)
   await require("./admin/apps").seedGuides(db); // tutoriales de las apps de fábrica (una vez)
   await require("./admin/brand").apply(db, cfg); // nombre del proyecto (panel → Marca; vacío = .env)
+  await require("./messaging/templates").reload(db); // textos de los avisos editados en el panel (Mensajes → Plantillas)
   await require("./payments/gatewaySettings").apply(db, cfg); // claves de pasarelas (panel + .env)
   await require("./admin/telegramSettings").apply(db, cfg); // IDs de admins de Telegram y enlace del bot (panel + .env)
   await require("./admin/emailSettings").apply(db, cfg); // servidor SMTP y correos de admins (panel + .env)

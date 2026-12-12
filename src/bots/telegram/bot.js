@@ -748,6 +748,26 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   async function clientKb(to, lang) { const p = await profile({ lang }, { id: Number(to) }); return kbRows(lang, p, isAdmin(to)); }
   const ref = (to, r) => (r && r.message_id ? { chat_id: String(to), message_id: r.message_id } : null);
 
+  // Aviso con el diseño de la marca (it.fmt, ver messaging/chat.js): imagen arriba, texto con formato, botones con
+  // enlace (+ los propios del bot) y firma. Si Telegram no acepta el formato o la imagen, se manda lo más simple que funcione.
+  async function sendFmt(it, extraRows = []) {
+    const f = it.fmt;
+    const rows = [...(f.buttons || []).map((b) => [{ text: String(b.text).slice(0, 60), url: b.url }]), ...extraRows];
+    const parseMode = f.mode === "html" ? "HTML" : undefined;
+    if (f.photo) {
+      try {
+        const res = await fetch(f.photo, { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`imagen ${res.status}`);
+        const type = res.headers.get("content-type") || "image/png", buf = Buffer.from(await res.arrayBuffer());
+        const name = `imagen.${type.split("/")[1] || "png"}`;
+        if (f.text.length <= 1000) return await tg.sendPhoto(it.to, buf, f.text, rows.length ? rows : undefined, { type, name, parseMode });
+        await tg.sendPhoto(it.to, buf, "", undefined, { type, name });
+      } catch (e) { console.error("[bot] imagen del aviso:", e.message); /* sigue solo con el texto */ }
+    }
+    try { return await tg.sendMessage(it.to, f.text, { rows: rows.length ? rows : undefined, parseMode }); }
+    catch (e) { if (!parseMode || e.blocked || e.retryAfter) throw e; return tg.sendMessage(it.to, f.plain || f.text, { rows: rows.length ? rows : undefined }); }
+  }
+
   // Envía los avisos pendientes (vencimientos, pagos, conversaciones…) y confirma cada uno al backend.
   async function pump() {
     const { items } = await api.claim(cfg.channel || "telegram", 20);
@@ -785,14 +805,15 @@ function createBot({ tg, api, cfg, hooks = {} }) {
         else if (it.kind === "portal_code") { if (it.text) await tg.sendMessage(it.to, t(L, "portalCode", { code: it.text, device: (it.meta && it.meta.device) || "—" })); } // vacío = ya se usó
         else if (["portal_login", "portal_locked", "portal_password"].includes(it.kind)) await tg.sendMessage(it.to, t(L, it.kind, { device: (it.meta && it.meta.device) || "—" }));
         else if (it.kind === "portal_access") { if (it.text) await tg.sendMessage(it.to, it.text, { rows: it.url ? [[{ text: t(L, "webBtnOpen"), url: it.url }]] : undefined }); } // datos de la cuenta web enviados por el admin (vacío = ya caducó)
-        else if (it.kind === "plain" || it.kind === "notice") await tg.sendMessage(it.to, it.text); // prueba desde el panel / aviso de servicio (mantenimiento…)
-        else if (it.kind === "promo") await tg.sendMessage(it.to, it.text, { rows: it.meta && it.meta.test ? undefined : [[btn(t(L, "promoOffBtn"), "mk:off")]] }); // campaña
+        else if (it.kind === "plain" || it.kind === "notice") { if (it.fmt) await sendFmt(it); else await tg.sendMessage(it.to, it.text); } // prueba desde el panel / aviso de servicio (mantenimiento…)
+        else if (it.kind === "promo") { const off = it.meta && it.meta.test ? [] : [[btn(t(L, "promoOffBtn"), "mk:off")]]; if (it.fmt) await sendFmt(it, off); else await tg.sendMessage(it.to, it.text, { rows: off.length ? off : undefined }); } // campaña
         else if (it.kind === "access") {
           // Acceso enviado desde el panel: los pasos y el enlace, y luego el QR con el enlace como pie.
-          await tg.sendMessage(it.to, it.text);
+          if (it.fmt) await sendFmt(it); else await tg.sendMessage(it.to, it.text);
           // Si solo falla la foto no se reintenta todo (el texto ya llegó y ya lleva el enlace).
           if (it.url) { try { await tg.sendPhoto(it.to, await QRCode.toBuffer(it.url, { width: 512, margin: 2 }), it.url); } catch (e) { console.error("[bot] QR de acceso:", e.message); } }
         }
+        else if (it.fmt) await sendFmt(it, [[btn(t(L, "buy"), "m:buy")]]);
         else await tg.sendMessage(it.to, it.text, { rows: [[btn(t(L, "buy"), "m:buy")]] });
         await api.ack(it.id, { ok: true, sent: out }); sent++;
       }
