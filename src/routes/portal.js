@@ -127,10 +127,24 @@ function portalRouter({ db, cfg, fetchImpl }) {
     try { out = await signup.start(db, cfg, req.body, { ip: req.ip }); }
     catch (e) {
       if (e.code === "NO_CHANNEL") return res.status(503).json({ error: "signup_unavailable" });
+      if (e.code === "TOO_MANY") return res.status(429).json({ error: "too_many", wait_s: e.wait_s });
       if (e.code === "VALIDATION") return res.status(400).json({ error: "invalid", field: ["name", "email", "country"].includes(e.message) ? e.message : "password", message: e.message });
       throw e;
     }
-    res.json({ signup: out.id, sent_to: out.sent_to, ttl_s: Math.round(signup.TTL_MS / 1000) });
+    res.json({ signup: out.id, sent_to: out.sent_to, ttl_s: Math.round(signup.TTL_MS / 1000), wait_s: out.wait_s });
+  }));
+  // «Reenviar código» (registro y «Olvidé mi contraseña»): ver portal/signup.js → resend.
+  const resendFail = (res, e) => {
+    if (e.code === "RESEND_WAIT") return res.status(429).json({ error: "resend_wait", wait_s: e.wait_s });
+    if (e.code === "TOO_MANY") return res.status(429).json({ error: "too_many", wait_s: e.wait_s });
+    if (e.code === "CODE_EXPIRED") return res.status(410).json({ error: "code_expired" });
+    if (e.code === "NO_CHANNEL") return res.status(503).json({ error: "no_channel" });
+    return null;
+  };
+  r.post("/api/portal/signup/resend", wrap(async (req, res) => {
+    if (!ipAllow(`ip:${req.ip}`) || !signupAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
+    try { const out = await signup.resend(db, cfg, (req.body || {}).signup); res.json({ signup: out.id, sent_to: out.sent_to, ttl_s: Math.round(signup.TTL_MS / 1000), wait_s: out.wait_s, left: out.left }); }
+    catch (e) { if (!resendFail(res, e)) throw e; }
   }));
   r.post("/api/portal/signup/verify", wrap(async (req, res) => {
     if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
@@ -215,7 +229,13 @@ function portalRouter({ db, cfg, fetchImpl }) {
     // A dónde llegó (enmascarado): «Telegram @pe***, WhatsApp •••777, p***@correo.com».
     const where = { telegram: () => `Telegram${c.telegram_username ? ` @${mask(c.telegram_username)}` : ""}`, whatsapp: () => `WhatsApp •••${String(c.whatsapp || "").replace(/\D/g, "").slice(-3)}`, email: () => maskEmail(c.email) };
     const sent_to = (ch.channels || [ch.channel]).map((k) => where[k]()).join(", ");
-    res.json({ challenge: ch.id, channel: ch.channel, channels: ch.channels || [ch.channel], sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000) });
+    res.json({ challenge: ch.id, channel: ch.channel, channels: ch.channels || [ch.channel], sent_to, ttl_s: Math.round(portal.CODE_TTL_MS / 1000), wait_s: 60 });
+  }));
+  // «Reenviar código» del inicio de sesión: código nuevo por los mismos canales (ver portal/service.js → resendChallenge).
+  r.post("/api/portal/login/resend", wrap(async (req, res) => {
+    if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
+    try { const out = await portal.resendChallenge(db, cfg, (req.body || {}).challenge); res.json({ challenge: out.id, channels: out.channels, ttl_s: Math.round(portal.CODE_TTL_MS / 1000), wait_s: out.wait_s, left: out.left }); }
+    catch (e) { if (!resendFail(res, e)) throw e; }
   }));
   r.post("/api/portal/login/mfa", wrap(async (req, res) => {
     if (!ipAllow(`ip:${req.ip}`)) return res.status(429).json({ error: "rate_limited" });
@@ -292,8 +312,19 @@ function portalRouter({ db, cfg, fetchImpl }) {
     res.json({ lang: l });
   }));
   // ---- Datos de contacto obligatorios (ver portal/contacts.js) ----
-  r.get("/api/portal/contacts", auth, wrap(async (req, res) => res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id })))));
-  const cFail = (res, e) => (["VALIDATION", "IN_USE", "USE_BOT", "BAD_CODE", "CODE_EXPIRED"].includes(e.code) ? res.status(e.code === "IN_USE" ? 409 : 400).json({ error: e.code.toLowerCase(), message: e.message }) : null);
+  // Con QR de cada enlace (Telegram/WhatsApp): en la computadora se escanea con el celular. Se guardan los últimos en memoria.
+  const qrCache = new Map();
+  const qrOf = async (link) => {
+    if (!qrCache.has(link)) { qrCache.set(link, await require("qrcode").toDataURL(link, { width: 220, margin: 1 })); if (qrCache.size > 300) qrCache.delete(qrCache.keys().next().value); }
+    return qrCache.get(link);
+  };
+  r.get("/api/portal/contacts", auth, wrap(async (req, res) => {
+    const st = await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id }));
+    for (const it of st.items) if (!it.have && it.link) it.qr = await qrOf(it.link);
+    res.json(st);
+  }));
+  const cFail = (res, e) => (e.code === "TOO_MANY" ? res.status(429).json({ error: "too_many", wait_s: e.wait_s })
+    : ["VALIDATION", "IN_USE", "USE_BOT", "BAD_CODE", "CODE_EXPIRED", "NOT_ALLOWED", "NEED_EMAIL"].includes(e.code) ? res.status(e.code === "IN_USE" ? 409 : 400).json({ error: e.code.toLowerCase(), message: e.message }) : null);
   r.post("/api/portal/contacts/email", auth, wrap(async (req, res) => {
     if (!loginAllow(`cemail:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
     try { res.json(await contacts.emailStart(db, cfg, req.client, (req.body || {}).email)); } catch (e) { if (!cFail(res, e)) throw e; }
@@ -301,6 +332,12 @@ function portalRouter({ db, cfg, fetchImpl }) {
   r.post("/api/portal/contacts/email/verify", auth, wrap(async (req, res) => {
     if (!loginAllow(`cemailv:${req.client.id}`)) return res.status(429).json({ error: "rate_limited" });
     try { await contacts.emailVerify(db, req.client, (req.body || {}).code); await log(req, "portal_contact_email", req.client.id); res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id }))); }
+    catch (e) { if (!cFail(res, e)) throw e; }
+  }));
+  // «No uso Telegram ni WhatsApp»: solo correo (si la regla lo permite). on:false lo deshace.
+  r.post("/api/portal/contacts/email-only", auth, wrap(async (req, res) => {
+    const on = (req.body || {}).on !== false;
+    try { await contacts.setEmailOnly(db, cfg, await db.collection("clients").findOne({ id: req.client.id }), on); await log(req, "portal_contact_email_only", req.client.id, { on }); res.json(await contacts.status(db, cfg, await db.collection("clients").findOne({ id: req.client.id }))); }
     catch (e) { if (!cFail(res, e)) throw e; }
   }));
   r.post("/api/portal/contacts/whatsapp", auth, wrap(async (req, res) => {

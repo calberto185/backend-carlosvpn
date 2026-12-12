@@ -645,6 +645,8 @@ function createBot({ tg, api, cfg, hooks = {} }) {
       try { r = await api.linkContact(from.id, lk[1], from.username || ""); } catch { /* se informa como vencido */ }
       if (r.ok && r.lang) s.lang = r.lang;
       await send(chat, t(s.lang, r.ok ? "linkOk" : r.reason === "in_use" ? "linkInUse" : "linkExpired", { name: r.name || "" }));
+      // Incentivo por vincular (panel → Clientes → ⚙ Datos obligatorios): a su VPN activa o a favor para la próxima compra.
+      if (r.ok && r.bonus_days) await send(chat, t(s.lang, r.bonus_where === "subscription" ? "linkBonus" : "linkBonusLater", { days: r.bonus_days }));
       return r.ok ? menu(chat, s, from) : undefined;
     }
     // Enlace de invitación (t.me/bot?start=ref_CODIGO o «Hola ref_CODIGO» en WhatsApp).
