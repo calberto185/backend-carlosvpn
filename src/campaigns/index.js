@@ -121,12 +121,14 @@ async function audience(db, cfg, camp, { now = Date.now() } = {}) {
 }
 
 // Mensaje para un cliente: su idioma si hay texto en él; si no, el idioma por defecto de la campaña.
-function messageFor(camp, c) {
+function messageFor(camp, c, cfg = {}) {
   const m = camp.messages || {};
   const lang = m[c.lang] ? c.lang : m[camp.default_lang] ? camp.default_lang : Object.keys(m)[0];
   const msg = m[lang] || { text: "", subject: "" };
   const first = String(c.name || "").trim().split(/\s+/)[0] || "";
-  const fill = (s) => s.replace(/\{name\}/g, rich.isRich(s) ? rich.esc(first) : first).replace(/\s+([,.!?])/g, "$1");
+  // {name}: su nombre. {link}: comprar / renovar en mivpn (o la tienda).
+  const link = `${String(cfg.portalUrl || cfg.shopUrl || cfg.publicBaseUrl || "").replace(/\/+$/, "")}${cfg.portalUrl ? "/comprar" : ""}`;
+  const fill = (s) => s.replace(/\{name\}/g, rich.isRich(s) ? rich.esc(first) : first).replace(/\{link\}/g, link).replace(/\s+([,.!?])/g, "$1");
   return { lang, text: fill(msg.text), subject: fill(msg.subject || "") || rich.toPlain(fill(msg.text)).split("\n")[0].slice(0, 80) };
 }
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -189,7 +191,7 @@ async function preview(db, cfg, id, opts = {}) {
 // Prueba: a los admins (sus Telegram/WhatsApp y correos), con su idioma por defecto. No lleva botón de baja.
 async function test(db, cfg, id, { now = Date.now() } = {}) {
   const c = await get(db, id); ready(c);
-  const m = messageFor(c, { lang: c.default_lang, name: "Carlos" });
+  const m = messageFor(c, { lang: c.default_lang, name: "Carlos" }, cfg);
   const items = [];
   const base = (channel, to, extra) => ({ id: crypto.randomUUID(), key: `promotest|${c.id}|${channel}|${to}|${now}`, kind: "promo", k: 0, channel, to: String(to), lang: m.lang, subject: `[PRUEBA] ${m.subject}`, text: rich.prepend(`🧪 PRUEBA · ${c.name}`, m.text), sub_id: null, client_id: null, campaign_id: null, meta: { test: true }, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
   for (const a of adminNotify.staff(cfg)) if (c.channels.includes(a.channel)) items.push(base(a.channel, a.to));
@@ -208,7 +210,7 @@ async function launch(db, cfg, id, { now = Date.now() } = {}) {
   const { targets } = await audience(db, cfg, c, { now });
   let n = 0;
   for (const t of targets) {
-    const m = messageFor(c, t.client), unsub = unsubUrl(cfg, t.client.id);
+    const m = messageFor(c, t.client, cfg), unsub = unsubUrl(cfg, t.client.id);
     for (const s of t.sends) {
       const doc = { id: crypto.randomUUID(), key: `promo|${c.id}|${t.client.id}|${s.channel}`, kind: "promo", k: 0, channel: s.channel, to: s.to, lang: m.lang,
         subject: m.subject, text: m.text, html: null /* correo: plantilla de marca al enviar (con «darse de baja»: meta.unsub) */, sub_id: null, client_id: t.client.id, campaign_id: c.id,
