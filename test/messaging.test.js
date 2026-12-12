@@ -137,3 +137,11 @@ test("avisos de texto plano: sin «Marca: » al inicio y el enlace final como bo
   const edited = rich.toRich("<p>Mío</p>");
   assert.equal(rich.enhancePlain(edited, "Carlos VPN"), edited, "lo editado en el panel no se toca");
 });
+
+test("campañas: {name} y {link} (comprar en mivpn) se rellenan, también en texto con formato", () => {
+  const { messageFor } = require("../src/campaigns");
+  const camp = { default_lang: "es", messages: { es: { subject: "Hola {name}", text: rich.toRich('<p>Hola {name}</p><p><a class="btn" href="{link}">Ver la oferta</a></p>') } } };
+  const m = messageFor(camp, { lang: "ru", name: "Ana <x> Pérez" }, { portalUrl: "https://mivpn.carlosvm.me/" });
+  assert.equal(m.subject, "Hola Ana");
+  assert.match(m.text, /Hola Ana<\/p>/); assert.match(m.text, /href="https:\/\/mivpn\.carlosvm\.me\/comprar" class="btn"/);
+});
