@@ -426,10 +426,13 @@ function portalRouter({ db, cfg, fetchImpl }) {
   }));
 
   // ---- Soporte: el mismo chat que el bot y el panel ----
+  // ?seen=1: el cliente tiene el chat a la vista → lo del equipo queda leído (✓✓ azul para el admin).
   r.get("/api/portal/chat", auth, wrap(async (req, res) => {
+    const msgStatus = require("../admin/msgStatus");
+    if (req.query.seen === "1") await msgStatus.clientRead(db, req.client.id);
     const msgs = (await db.collection("messages").find({ client_id: req.client.id }).sort({ createdAt: -1 }).limit(200).toArray()).reverse();
     const conv = await chats.active(db, req.client.id);
-    res.json({ open: !!conv, messages: msgs.map((m) => ({ id: m.id, direction: m.direction, text: m.text || "", media: !!m.media, at: m.createdAt })) });
+    res.json({ open: !!conv, messages: msgs.map((m) => ({ id: m.id, direction: m.direction, text: m.text || "", media: !!m.media, at: m.createdAt, status: msgStatus.state(m) })) });
   }));
   r.post("/api/portal/chat", auth, wrap(async (req, res) => {
     const c = req.client;
@@ -439,10 +442,13 @@ function portalRouter({ db, cfg, fetchImpl }) {
     const conv = await chats.active(db, c.id);
     const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: conv ? conv.id : null, direction: "in", channel: "web", text, media: false, read: false, createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    await require("../admin/msgStatus").clientRead(db, c.id, { upTo: msg.createdAt }); // si escribe, vio lo anterior
     emit("message", { client_id: c.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "in" });
     if (conv) {
       await chats.touch(db, c.id);
-      if (/^\d+$/.test(String(conv.admin))) await adminNotify.enqueueChatIn(db, cfg, { ...msg, text: `🌐 ${text}` }, c, conv.admin);
+      // La lleva un admin por el bot: a él. Desde la web: además del panel, al equipo por Telegram y WhatsApp.
+      if (adminNotify.adminTarget(conv.admin)) await adminNotify.enqueueChatIn(db, cfg, { ...msg, text: `🌐 ${text}` }, c, conv.admin);
+      else await adminNotify.enqueueClientMessage(db, cfg, { ...msg, text: `🌐 ${text}` }, c);
     } else {
       let card = "";
       try { card = status.supportCard(await status.clientStatus(db, cfg, c, { fetchImpl }), { title: "📋 Datos del cliente (escribió desde la web)" }); } catch (e) { console.error("[portal] ficha:", e.message); }

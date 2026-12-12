@@ -79,13 +79,14 @@ async function main() {
       const adapter = createCloud({ phoneId: c.phone_number_id, token: c.access_token, version: c.api_version, template: { name: c.template_name, lang: c.template_lang }, window: (to) => api.waWindow(to) });
       adapter.ready = false;
       me.adapter = adapter; transport.adapter = adapter;
-      try { const who = await adapter.check(); adapter.ready = true; report({ status: "connected", me: who }); }
+      try { const who = await adapter.check(); adapter.ready = true; report({ status: "connected", me: who }); setTimeout(() => applyProfile(), 5000); }
       catch (e) { report({ status: "error", error: e.message }); }
     } else {
       const { createBaileys } = require("./baileys");
       me.adapter = await createBaileys({ dir: SESSION_DIR, log, browserName: baseCfg.brandName,
-        onState: (st) => { if (cur === me) { report(st); if (st.status === "connected") run(); } },
-        onMessage: (ev) => transport.handle(ev) });
+        onState: (st) => { if (cur === me) { report(st); if (st.status === "connected") { run(); setTimeout(() => applyProfile(), 5000); } } },
+        onMessage: (ev) => transport.handle(ev),
+        onReceipt: (ids, status) => api.waReceipts(ids, status) });
       transport.adapter = me.adapter;
     }
     log.log(`[wa] bot en marcha (${conf.provider === "cloud" ? "API oficial" : "WhatsApp vinculado por QR"})`);
@@ -131,7 +132,31 @@ async function main() {
     } catch (e) { log.error("[wa] entrantes:", e.message); } finally { pulling = false; }
   }
 
+  // Perfil (panel → Mensajes → Perfil de los bots): se aplica lo que cambió desde la última vez, con la cuenta conectada.
+  let profiling = false;
+  async function applyProfile({ force = false } = {}) {
+    const ad = cur && cur.adapter;
+    if (!ad || !ad.ready || !ad.setProfile || profiling) return;
+    profiling = true;
+    try {
+      const p = await api.botProfile("whatsapp");
+      const pr = p.profile || {}, prev = p.applied || {}, account = String(ad.account || "");
+      if (!force && prev.version === p.version && prev.account === account) return;
+      let before = {}; try { before = JSON.parse(prev.names || "{}"); } catch { /* nada */ }
+      const other = prev.account !== account;
+      const want = { name: pr.name && (other || pr.name !== before.name) ? pr.name : null, about: pr.about !== undefined && (other || pr.about !== (before.about ?? "")) && (pr.about || before.about) ? pr.about : null,
+        photo: pr.photo && (other || pr.photo !== prev.photo) ? await api.asset(p.photo_url) : null };
+      if (!want.name && want.about == null && !want.photo && !force) return;
+      const errors = await ad.setProfile(want);
+      await api.botProfileApplied({ channel: "whatsapp", version: p.version, account, ok: !errors.length, errors, photo: want.photo && !errors.some((e) => e.startsWith("foto")) ? pr.photo : prev.photo || "",
+        names: JSON.stringify({ name: errors.some((e) => e.startsWith("nombre")) ? before.name || "" : pr.name || before.name || "", about: errors.some((e) => e.startsWith("info")) ? before.about || "" : pr.about || "" }) });
+      log.log(`[wa] perfil v${p.version}: ${errors.length ? `con avisos: ${errors.join("; ")}` : "aplicado"}`);
+    } catch (e) { log.error("[wa] perfil:", e.message); } finally { profiling = false; }
+  }
+  setInterval(() => applyProfile(), 10 * 60e3); // al conectarse (o si se perdió el aviso)
+
   listenBackend({ serviceKey: env.BOT_API_KEY, onEvent: (ev) => {
+    if (ev.type === "bot_profile") { applyProfile({ force: true }); return; }
     if (ev.type === "open") { reload().then(() => { run(); pull(); }); return; }
     if (ev.type === "outbox" && (!ev.channel || ev.channel === "whatsapp")) run();
     else if (ev.type === "wa_config") reload();

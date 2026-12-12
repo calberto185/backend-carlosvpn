@@ -34,6 +34,12 @@ function createTg({ token, fetchImpl = fetch, timeoutMs = 40000 }) {
       const j = await res.json().catch(() => null); if (!j || !j.ok) throw new TgError(`Telegram sendDocument ${(j && j.error_code) || res.status}`); return j.result;
     },
     answerCallback: (id) => call("answerCallbackQuery", { callback_query_id: id }).catch(() => {}),
+    // Foto de perfil del bot (JPG). setMyProfilePhoto: el archivo va adjunto (attach://foto).
+    setProfilePhoto: async (buffer) => {
+      const f = new FormData(); f.append("photo", JSON.stringify({ type: "static", photo: "attach://foto" })); f.append("foto", new Blob([buffer], { type: "image/jpeg" }), "foto.jpg");
+      let res; try { res = await fetchImpl(`https://api.telegram.org/bot${token}/setMyProfilePhoto`, { method: "POST", body: f, signal: AbortSignal.timeout(timeoutMs) }); } catch { throw new TgError("Telegram setMyProfilePhoto: sin conexión"); }
+      const j = await res.json().catch(() => null); if (!j || !j.ok) throw new TgError(`Telegram setMyProfilePhoto ${(j && j.error_code) || res.status}: ${(j && j.description) || ""}`.trim(), { code: j && j.error_code, retryAfter: j && j.parameters && j.parameters.retry_after }); return true;
+    },
     copyMessage: (chat_id, from_chat_id, message_id, caption, rows) => call("copyMessage", { chat_id, from_chat_id, message_id, caption, ...(rows ? { reply_markup: { inline_keyboard: rows } } : {}) }),
     deleteMessage: (chat_id, message_id) => call("deleteMessage", { chat_id, message_id }),
     clearButtons: (chat_id, message_id) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {}),

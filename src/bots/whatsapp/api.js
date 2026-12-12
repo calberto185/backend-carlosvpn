@@ -23,6 +23,7 @@ function createWaApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     waConfig: () => req("GET", "/api/bot/wa/config"),
     waState: (b) => req("POST", "/api/bot/wa/state", b),
     waInbound: (limit = 20) => req("POST", "/api/bot/wa/inbound/claim", { limit }),
+    waReceipts: (ids, status) => req("POST", "/api/bot/wa/receipts", { ids, status }),
     waWindow: async (to) => (await req("GET", `/api/bot/wa/window?to=${digits(to)}`)).open,
     uploadProof: (orderId, wa, buf, mime) => req("POST", `/api/bot/orders/${encodeURIComponent(orderId)}/proof?telegram_id=${digits(wa)}`, buf, { raw: true, type: mime || "application/octet-stream" }),
   };

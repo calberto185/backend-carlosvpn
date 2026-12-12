@@ -55,7 +55,7 @@ function createTransport({ adapter = null, getSession = () => null, defaultLang 
       list.push({ label, type: "text", value: label });
     }
     const body = [String(text || "").trim(), links.join("\n")].filter(Boolean).join("\n\n") || "…";
-    if (!list.length) { await T.adapter.sendText(to, body); return {}; }
+    if (!list.length) { const id = await T.adapter.sendText(to, body); return id ? { wa_id: id } : {}; }
     const L = lang(to), hash = needsHash(to) || list.some((o) => CHAT_LABELS.has(o.label));
     opts.set(to, { list, at: Date.now(), hash });
     if (T.adapter.interactive && !hash) {

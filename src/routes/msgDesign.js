@@ -108,6 +108,15 @@ function msgDesignRouter({ db, cfg }) {
     res.json({ sent: to.map(([channel, addr]) => ({ channel, to: channel === "email" ? addr : `…${String(addr).slice(-4)}` })) });
   }));
 
+  // ---- Perfil de los bots (Telegram y WhatsApp) ----
+  const botProfile = require("../admin/botProfile");
+  const botState = () => { const w = require("../admin/whatsappSettings").getState(); return { telegram: require("../admin/telegramSettings").getState(), whatsapp: { ...w, qr: undefined } }; };
+  r.get("/api/msg-design/bot-profile", view, wrap(async (_req, res) => res.json({ profile: await botProfile.get(db), limits: botProfile.LIMITS, state: botState(),
+    wa_provider: ((await db.collection("settings").findOne({ id: require("../admin/whatsappSettings").ID })) || {}).provider || "qr" })));
+  r.put("/api/msg-design/bot-profile", edit, wrap(async (req, res) => {
+    try { const p = await botProfile.save(db, req.body || {}); await audit(db, req, "bot_profile_update", null, { version: p.version }); res.json({ profile: p }); } catch (e) { fail(res, e); }
+  }));
+
   return r;
 }
 

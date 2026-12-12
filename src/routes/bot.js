@@ -156,12 +156,14 @@ function botRouter({ db, cfg, fetchImpl }) {
     const msg = { id: crypto.randomUUID(), client_id: found.client.id, conversation_id: conv ? conv.id : null, direction: "in", channel: chan(req), text, media: !!copy_from, read: false,
       ...(own ? { tg_client: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    await require("../admin/msgStatus").clientRead(db, found.client.id, { upTo: msg.createdAt }); // si escribe, vio lo anterior
     if (found.client.last_bot !== chan(req)) await db.collection("clients").updateOne({ id: found.client.id }, { $set: { last_bot: chan(req) } }); // las respuestas le llegan por aquí
     emit("message", { client_id: found.client.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "in" });
     if (conv) {
       await chats.touch(db, found.client.id);
-      // Si la lleva alguien desde la web, lo ve en la bandeja del panel (no hay Telegram al que avisar).
-      const id = adminNotify.adminTarget(conv.admin) ? await adminNotify.enqueueChatIn(db, cfg, msg, found.client, conv.admin, { copy_from }) : null;
+      // La lleva un admin por el bot: le llega a él. La lleva alguien desde la web: además del panel, al equipo por Telegram y WhatsApp.
+      const id = adminNotify.adminTarget(conv.admin) ? await adminNotify.enqueueChatIn(db, cfg, msg, found.client, conv.admin, { copy_from })
+        : (await adminNotify.enqueueClientMessage(db, cfg, msg, found.client)).length;
       return res.status(201).json({ id: msg.id, notified: id ? 1 : 0, chat: true });
     }
     let card = "";
@@ -363,6 +365,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: t ? t.conversation.id : null, direction: "out", channel: target.channel, text, media: !!copy_from, by, read: true,
       ...(own ? { tg_admin: { chat_id: String(own.chat_id), message_id: own.message_id } } : {}), createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    await require("../admin/msgStatus").adminRead(db, c.id); // quien responde, leyó
     await adminNotify.enqueueReply(db, cfg, msg, c, text, { copy_from, hint: !!t && t.before === 0 });
     emit("message", { client_id: c.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "out" });
     res.json({ queued: true, id: msg.id });
@@ -377,7 +380,7 @@ function botRouter({ db, cfg, fetchImpl }) {
     if (!c) return res.status(404).json({ error: "not_found" });
     if (!adminNotify.clientTarget(cfg, c)) return res.status(409).json({ error: "no_telegram", message: "Ese cliente no tiene Telegram ni WhatsApp" });
     const o = await chats.open(db, c.id, adminRef(req));
-    for (const m of await db.collection("messages").find({ client_id: c.id, direction: "in", read: false }).toArray()) await db.collection("messages").updateOne({ id: m.id }, { $set: { read: true, answered: true } });
+    await require("../admin/msgStatus").adminRead(db, c.id); // al tomar la conversación ve sus mensajes
     const h = await chats.get(db, o.conversation.id);
     await audit(db, { user: { id: by, role: chan(req) }, ip: req.ip }, "chat_open", c.id, { via: chan(req), conversation: o.conversation.id });
     emit("conversation", { client_id: c.id, conversation_id: o.conversation.id, action: "opened" });
@@ -448,9 +451,12 @@ function botRouter({ db, cfg, fetchImpl }) {
     if (!msg) return res.status(404).json({ error: "not_found" });
     if (!text) return res.status(400).json({ error: "validation", message: "text requerido" });
     const client = await db.collection("clients").findOne({ id: msg.client_id });
-    await db.collection("messages").insertOne({ id: crypto.randomUUID(), client_id: msg.client_id, direction: "out", channel: (adminNotify.clientTarget(cfg, client) || { channel: "telegram" }).channel, text, by, reply_to: msg.id, read: true, createdAt: new Date() });
-    await db.collection("messages").updateOne({ id: msg.id }, { $set: { read: true, answered: true } });
-    const queued = await adminNotify.enqueueReply(db, cfg, msg, client, text);
+    const out = { id: crypto.randomUUID(), client_id: msg.client_id, direction: "out", channel: (adminNotify.clientTarget(cfg, client) || { channel: "telegram" }).channel, text, by, reply_to: msg.id, read: true, createdAt: new Date() };
+    await db.collection("messages").insertOne(out);
+    await db.collection("messages").updateOne({ id: msg.id }, { $set: { answered: true } });
+    await require("../admin/msgStatus").adminRead(db, msg.client_id);
+    const queued = await adminNotify.enqueueReply(db, cfg, out, client, text);
+    emit("message", { client_id: msg.client_id, message_id: out.id, direction: "out" });
     await audit(db, { user: { id: by, role: chan(req) }, ip: req.ip }, "message_reply", msg.id, { via: chan(req) });
     res.json({ queued: !!queued });
   }));
@@ -523,7 +529,16 @@ function botRouter({ db, cfg, fetchImpl }) {
   }));
 
   // --- Bot de Telegram: configuración desde el panel (token, admins, soporte) y su estado ---
+  // Confirmaciones de WhatsApp (entregado / leído) de los mensajes del equipo al cliente.
+  r.post("/api/bot/wa/receipts", wrap(async (req, res) => {
+    const b = req.body || {};
+    if (!["delivered", "read"].includes(b.status)) return res.status(400).json({ error: "validation" });
+    res.json({ updated: await require("../admin/msgStatus").waReceipt(db, (Array.isArray(b.ids) ? b.ids : []).slice(0, 200), b.status) });
+  }));
   r.get("/api/bot/tg/config", wrap(async (_req, res) => { res.json(await tgSettings.botView(db, cfg)); }));
+  // Perfil del bot (nombre, descripción, foto) pedido desde el panel; el bot lo aplica y devuelve el resultado.
+  r.get("/api/bot/profile", wrap(async (req, res) => res.json(await require("../admin/botProfile").forBot(db, req.query.channel))));
+  r.post("/api/bot/profile/applied", wrap(async (req, res) => { const b = req.body || {}; res.json(await require("../admin/botProfile").markApplied(db, b.channel, b)); }));
   r.post("/api/bot/tg/state", wrap(async (req, res) => { const st = await tgSettings.setState(db, cfg, req.body || {}); res.json({ ok: true, status: st.status }); }));
 
   // --- Bot de WhatsApp (proceso aparte): configuración, estado/QR, mensajes entrantes de la API oficial y comprobantes ---

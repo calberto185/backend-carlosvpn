@@ -154,6 +154,10 @@ function webhooksRouter({ db, cfg, fetchImpl }) {
     for (const e of body.entry || []) for (const ch of e.changes || []) {
       const v = ch.value || {};
       if (w.phone_number_id && v.metadata && String(v.metadata.phone_number_id) !== w.phone_number_id) continue; // otro número de la misma cuenta
+      // Entregado / leído (✓✓ en el chat de soporte). Leído solo llega si el cliente tiene activadas las confirmaciones de lectura.
+      const rec = { delivered: [], read: [] };
+      for (const st of v.statuses || []) if (rec[st.status]) rec[st.status].push(String(st.id));
+      for (const k of ["delivered", "read"]) if (rec[k].length) await require("../admin/msgStatus").waReceipt(db, rec[k], k).catch((e) => console.error("[whatsapp] recibos:", e.message));
       for (const st of v.statuses || []) if (st.status === "failed") console.error("[whatsapp] no entregado a", String(st.recipient_id).slice(0, 4) + "…", (st.errors || []).map((x) => `${x.code} ${x.title}`).join("; ").slice(0, 200));
       const names = new Map((v.contacts || []).map((c) => [String(c.wa_id), String((c.profile && c.profile.name) || "").slice(0, 100)]));
       for (const m of v.messages || []) {

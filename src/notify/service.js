@@ -178,6 +178,11 @@ async function ack(db, id, { ok, error = "", permanent = false, sent = null, now
   if (ok && sent && d.msg_id && ["client", "admin"].includes(d.side) && Number.isInteger(Number(sent.message_id))) {
     await db.collection("messages").updateOne({ id: d.msg_id }, { $set: { [`tg_${d.side}`]: { chat_id: String(sent.chat_id || d.to), message_id: Number(sent.message_id) } } });
   }
+  // Chat de soporte (✓✓): Telegram aceptó el mensaje → entregado. WhatsApp: se guarda su id y la entrega la confirma su recibo.
+  if (ok && d.msg_id && d.side === "client") {
+    if (sent && sent.wa_id) await db.collection("messages").updateOne({ id: d.msg_id }, { $set: { wa_client: { id: String(sent.wa_id).slice(0, 80) } } });
+    else if (d.channel === "telegram") await require("../admin/msgStatus").delivered(db, d.msg_id, { now: new Date(now) });
+  }
   const set = ok ? { state: "sent", sent_at: new Date(now), error: "" } : { state: permanent || d.attempts >= MAX_ATTEMPTS ? "failed" : "pending", error: String(error).slice(0, 300) };
   // Claves y códigos no se quedan en la cola: se borran en cuanto se entregan (o fallan del todo).
   if (SECRET_KINDS.has(d.kind) && set.state !== "pending") Object.assign(set, { text: "", html: "" });

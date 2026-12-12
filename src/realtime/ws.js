@@ -20,7 +20,7 @@ const RECHECK_MS = 60e3;       // se revalida la sesión y el permiso (cierre de
 const MAX_PER_USER = 10;
 const USER_TYPES = new Set(["panic", "message", "conversation"]);
 const CLIENT_TYPES = new Set(["message", "conversation", "payment"]);
-const SERVICE_TYPES = new Set(["outbox", "wa_cmd", "wa_config", "wa_inbound", "tg_config", "tg_cmd"]); // los bots: cola de avisos y órdenes al bot de WhatsApp
+const SERVICE_TYPES = new Set(["outbox", "wa_cmd", "wa_config", "wa_inbound", "tg_config", "tg_cmd", "bot_profile"]); // los bots: cola de avisos y órdenes al bot de WhatsApp
 
 function readCookie(header, name) {
   for (const part of String(header || "").split(";")) {

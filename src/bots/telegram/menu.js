@@ -21,23 +21,47 @@ const T = {
 // Comando → acción del menú del bot.
 const CMD_KEYS = { buy: "kb_plans", myvpn: "kb_vpn", sos: "kb_panic", payments: "kb_payments", support: "kb_support", web: "kb_web", invite: "kb_invite", renew: "kb_renew" };
 
-async function setupMenu(tg, { brand = "VPN", defaultLang = "ru" } = {}) {
+// about / short: lo editado en el panel por idioma (lo vacío usa los textos de aquí).
+async function setupMenu(tg, { brand = "VPN", defaultLang = "ru", about = {}, short = {} } = {}) {
   const fill = (s) => s.split("{brand}").join(brand);
+  const tx = (l, k) => ((k === "about" ? about : short)[l] ? (k === "about" ? about : short)[l] : T[l][k]);
   const list = (l) => CMDS.map((c) => ({ command: c, description: T[l][c].slice(0, 256) }));
   const def = T[defaultLang] ? defaultLang : "ru";
   const out = { ok: 0, failed: 0 };
   const step = async (method, params) => { try { await tg.call(method, params); out.ok++; } catch (e) { out.failed++; console.error(`[bot] ${method}:`, e.message); } };
   // Sin language_code = para cualquier idioma no listado (el principal del servicio).
   await step("setMyCommands", { commands: list(def) });
-  await step("setMyDescription", { description: fill(T[def].about).slice(0, 512) });
-  await step("setMyShortDescription", { short_description: fill(T[def].short).slice(0, 120) });
+  await step("setMyDescription", { description: fill(tx(def, "about")).slice(0, 512) });
+  await step("setMyShortDescription", { short_description: fill(tx(def, "short")).slice(0, 120) });
   for (const l of Object.keys(T)) {
     await step("setMyCommands", { commands: list(l), language_code: l });
-    await step("setMyDescription", { description: fill(T[l].about).slice(0, 512), language_code: l });
-    await step("setMyShortDescription", { short_description: fill(T[l].short).slice(0, 120), language_code: l });
+    await step("setMyDescription", { description: fill(tx(l, "about")).slice(0, 512), language_code: l });
+    await step("setMyShortDescription", { short_description: fill(tx(l, "short")).slice(0, 120), language_code: l });
   }
   await step("setChatMenuButton", { menu_button: { type: "commands" } }); // botón «Menú» junto al de adjuntar
   return out;
 }
 
-module.exports = { setupMenu, CMD_KEYS, CMDS };
+// Nombre y foto del bot (panel → Mensajes → Perfil de los bots). Solo cuando cambió la versión o es otro bot
+// (Telegram limita mucho estos cambios). Devuelve { ok, errors, photo }.
+async function applyIdentity(tg, api, p, { defaultLang = "ru", force = false, account = "" } = {}) {
+  const pr = p.profile || {}, prev = p.applied || {};
+  if (!force && prev.version === p.version && prev.account === account) return null;
+  const errors = [];
+  const step = async (method, params) => { try { await tg.call(method, params); } catch (e) { errors.push(`${method}${params.language_code ? ` (${params.language_code})` : ""}: ${e.message}`); } };
+  const names = pr.name || {};
+  const def = names[defaultLang] || names.es || Object.values(names)[0] || "";
+  const namesKey = JSON.stringify(names);
+  // Solo si los nombres cambiaron (o es otro bot): Telegram limita mucho setMyName.
+  if ((namesKey !== (prev.names || "{}") || prev.account !== account) && (def || Object.keys(names).length || prev.names)) {
+    await step("setMyName", { name: def.slice(0, 64) }); // vacío = vuelve al nombre de @BotFather
+    for (const l of Object.keys(T)) await step("setMyName", { name: String(names[l] || "").slice(0, 64), language_code: l });
+  }
+  let photo = prev.photo || "";
+  if (pr.photo && (pr.photo !== prev.photo || prev.account !== account)) {
+    try { await tg.setProfilePhoto(await api.asset(p.photo_url)); photo = pr.photo; } catch (e) { errors.push(`foto: ${e.message}`); }
+  }
+  return { ok: !errors.length, errors, photo, names: errors.some((e) => e.startsWith("setMyName")) ? prev.names || "" : namesKey };
+}
+
+module.exports = { setupMenu, applyIdentity, CMD_KEYS, CMDS };

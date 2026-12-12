@@ -58,6 +58,10 @@ function createApi({ baseUrl, serviceKey, fetchImpl = fetch }) {
     adminReject: (id, by, reason) => req("POST", `/api/bot/admin/payments/${encodeURIComponent(id)}/reject`, { by, reason }),
     claim: (channel, limit = 20) => req("POST", "/api/bot/outbox/claim", { channel, limit }),
     paymentProof: (id) => file(`/api/bot/payments/${encodeURIComponent(id)}/proof`),
+    // Perfil del bot pedido desde el panel (nombre, descripción, foto) y el resultado de aplicarlo.
+    botProfile: (channel) => req("GET", `/api/bot/profile?${qs({ channel })}`),
+    botProfileApplied: (b) => req("POST", "/api/bot/profile/applied", b),
+    asset: (path) => bin(path),
     marketingOptOut: (telegram_id) => req("POST", "/api/bot/marketing/optout", { telegram_id }),
     checkCoupon: (telegram_id, code, plan_id) => req("POST", "/api/bot/coupon/check", { telegram_id, code, plan_id }),
     referral: (telegram_id, lang) => req("GET", `/api/bot/referral?telegram_id=${encodeURIComponent(telegram_id)}&lang=${encodeURIComponent(lang || "")}`),
