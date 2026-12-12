@@ -14,6 +14,7 @@ const { settingsRouter } = require("./routes/settings");
 const { messagesRouter } = require("./routes/messages");
 const { portalRouter } = require("./routes/portal");
 const { portalAdminRouter } = require("./routes/portalAdmin");
+const { msgDesignRouter } = require("./routes/msgDesign");
 const { shopRouter } = require("./routes/shop");
 const { shopAdminRouter } = require("./routes/shopAdmin");
 const { whatsappAdminRouter } = require("./routes/whatsappAdmin");
@@ -64,6 +65,7 @@ function createApp({ repo, providers, cfg, db, fetchImpl }) {
     app.use(unsubRouter({ db, cfg })); // antes del área de clientes (sin sesión ni CSRF: lo protege el token del enlace)
     app.use(portalRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(portalAdminRouter({ db, cfg, fetchImpl }));
+    app.use(msgDesignRouter({ db, cfg }));
     app.use(shopRouter({ db, cfg, fetchImpl: fetchImpl || fetch }));
     app.use(shopAdminRouter({ db, cfg }));
     app.use(whatsappAdminRouter({ db, cfg }));

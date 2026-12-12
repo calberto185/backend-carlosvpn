@@ -154,7 +154,7 @@ async function send(db, cfg, id, { now = Date.now(), fetchImpl, wait = false } =
     const m = messageFor(cfg, n, c);
     for (const s of chatSends(cfg, n, c)) {
       const doc = { id: crypto.randomUUID(), key: `notice|${n.id}|${c.id}|${s.channel}`, kind: "notice", k: 0, channel: s.channel, to: s.to, lang: m.lang, subject: m.title.slice(0, 120), text: m.full,
-        html: s.channel === "email" ? camp.emailHtml(cfg, m.full, m.lang, null) : null, sub_id: null, client_id: c.id, notice_id: n.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
+        html: null /* correo: plantilla de marca al enviar */, sub_id: null, client_id: c.id, notice_id: n.id, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) };
       try { await db.collection("outbox").insertOne(doc); stats.queued[s.channel]++; } catch (e) { if (e && e.code !== 11000) throw e; }
     }
   }

@@ -78,7 +78,7 @@ test("compra completa por Telegram: país → plan → método → orden → 'ya
   await s.call(`/api/payments/${orderId}/confirm`, { method: "POST", token: await s.adm() });
   const before = s.out.length;
   assert.equal(await s.bot.pump(), 1);
-  assert.equal(s.out.length, before + 1); assert.match(s.last().text, /pago confirmado/); assert.match(s.last().text, /\/s\//);
+  assert.equal(s.out.length, before + 1); assert.match(s.last().text, /pago confirmado/i); assert.match(s.last().text, /\/s\//);
   assert.equal(s.last().chat, "111");
   assert.equal(await s.bot.pump(), 0, "ya confirmado, no se repite");
   assert.equal((await s.db.collection("outbox").find({}).toArray())[0].state, "sent");
@@ -132,7 +132,7 @@ test("atención de pagos: el admin recibe la captura con botones, confirma o rec
   // confirmar
   await s.adminTap(`ap:c:${id1}`); assert.match(s.last().text, /Pago confirmado/); assert.match(s.last().text, /Entregado/);
   assert.equal((await s.db.collection("payments").findOne({ id: id1 })).confirmed_by, "telegram:900001");
-  await s.bot.pump(); assert.ok(s.out.some((o) => o.chat === "111" && /pago confirmado/.test(o.text)), "el cliente recibe su enlace");
+  await s.bot.pump(); assert.ok(s.out.some((o) => o.chat === "111" && /pago confirmado/i.test(o.text)), "el cliente recibe su enlace");
   await s.adminTap(`ap:c:${id1}`); assert.match(s.last().text, /Ya estaba confirmado/, "doble clic no entrega dos veces");
   // rechazar con motivo
   const id2 = await order(); await s.say("OP-999");

@@ -52,7 +52,7 @@ test("campañas: grupos, idiomas, canales, baja, prueba, envío único y cancela
   const items = await s.db.collection("outbox").find({ campaign_id: c.id }).toArray();
   const ana = items.find((x) => x.client_id === "ana");
   assert.equal(ana.channel, "telegram", "modo «primero disponible»: solo por Telegram"); assert.equal(ana.text, "Hola Ana, vuelve con 20% de descuento");
-  const caro = items.find((x) => x.client_id === "caro"); assert.equal(caro.channel, "email"); assert.match(caro.html, /unsubscribe\?c=caro&amp;t=/); assert.equal(caro.subject, "Te extrañamos");
+  const caro = items.find((x) => x.client_id === "caro"); assert.equal(caro.channel, "email"); assert.match(caro.meta.unsub, /unsubscribe\?c=caro&t=/); assert.equal(caro.html, null, "la plantilla de marca se pone al enviar"); assert.equal(caro.subject, "Te extrañamos");
   assert.equal((await s.call(`/api/campaigns/${c.id}/send`, { method: "POST", token: s.adm })).status, 400, "no se envía dos veces");
   assert.equal((await s.call(`/api/campaigns/${c.id}`, { method: "PUT", token: s.adm, body: { name: "x" } })).status, 400);
   r = await s.call(`/api/campaigns/${c.id}/cancel`, { method: "POST", token: s.adm }); const can = await r.json();
@@ -84,7 +84,7 @@ test("baja de promociones: enlace del correo (firmado) y botón del bot", async 
   const c = await camps.create(s.db, { name: "Promo", segment: { status: "active" }, channels: ["telegram"], messages: { es: { text: "Oferta" } } });
   await camps.launch(s.db, s.cfg, c.id);
   await bot.pump();
-  const msg = out.find((x) => String(x.chat) === "111"); assert.equal(msg.text, "Oferta"); assert.equal(msg.rows[0][0].callback_data, "mk:off");
+  const msg = out.find((x) => String(x.chat) === "111"); assert.equal(msg.text, "Oferta\n\n— <i>Equipo Carlos VPN</i>", "con la firma de la marca"); assert.equal(msg.rows[0][0].callback_data, "mk:off");
   await bot.handleUpdate({ update_id: 1, callback_query: { id: "1", data: "mk:off", from: { id: 111, first_name: "Ana", language_code: "ru" }, message: { message_id: 1, chat: { id: 111, type: "private" } } } });
   assert.match(out[out.length - 1].text, /акции/); assert.equal((await s.db.collection("clients").findOne({ id: "ana" })).marketing_opt_out, true);
 });

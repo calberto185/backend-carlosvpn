@@ -89,7 +89,9 @@ const T = {
     code: "🔐 ওয়েব অ্যাকাউন্টে লগইনের কোড: {code}\nডিভাইস: {device}\n১০ মিনিটে শেষ। কাউকে দেবেন না: সাপোর্ট কখনো চাইবে না।\nআপনি না হলে পাসওয়ার্ড বদলান।",
   },
 };
-const fill = (s, v) => Object.entries(v).reduce((a, [k, x]) => a.split(`{${k}}`).join(String(x)), s);
+const { fill } = require("../messaging/rich"); // en un texto editado con formato, los valores se escapan
+const tpl = require("../messaging/templates");
+tpl.register("portal", T);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const langOf = (cfg, lang) => normalize(lang) || normalize(cfg.defaultLocale) || "es";
 const brandOf = (cfg, l) => require("../admin/brand").nameFor(cfg, l);
@@ -124,13 +126,13 @@ ${password
 }
 
 function codeEmail(cfg, lang, { code, device }) {
-  const l = langOf(cfg, lang), t = T[l] || T.en;
+  const l = langOf(cfg, lang), t = tpl.table("portal", T, l);
   return { subject: fill(t.codeSubject, { brand: brandOf(cfg, l) }), text: fill(t.code, { code, device }) };
 }
 
 // Código para confirmar el correo al registrarse en la web.
 function signupEmail(cfg, lang, { code }) {
-  const l = langOf(cfg, lang), t = T[l] || T.en, brand = brandOf(cfg, l);
+  const l = langOf(cfg, lang), t = tpl.table("portal", T, l), brand = brandOf(cfg, l);
   return { subject: fill(t.signupSubject, { brand }), text: fill(t.signupCode, { brand, code }) };
 }
 
