@@ -33,6 +33,11 @@ function clientTarget(cfg, c) {
   if (c.telegram_id) return { channel: "telegram", to: String(c.telegram_id) };
   return wa;
 }
+// Todos los canales del cliente (Telegram y WhatsApp), para el chat de soporte.
+function clientTargets(cfg, c) {
+  if (!c) return [];
+  return [c.telegram_id ? { channel: "telegram", to: String(c.telegram_id) } : null, cfg.waBotEnabled && waDigits(c.whatsapp).length >= 7 ? { channel: "whatsapp", to: waDigits(c.whatsapp) } : null].filter(Boolean);
+}
 const base = (key, to, text, extra, now) => ({ id: crypto.randomUUID(), key, kind: "admin", k: 0, channel: "telegram", to: String(to), lang: "es", subject: "", text, sub_id: null, client_id: null, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now), ...extra });
 
 // Pago por atender: a quienes atienden por Telegram (con la captura o el comprobante y los botones Confirmar / Rechazar),
@@ -113,12 +118,16 @@ async function enqueueClientMessage(db, cfg, msg, client, { now = Date.now(), ca
 // Respuesta del administrador al cliente (por el canal donde escribió; hoy Telegram).
 // copy_from = foto/archivo/audio que el admin envió (el bot lo copia tal cual); hint = primer mensaje de una conversación
 // (el bot le explica al cliente que puede responder ahí mismo).
+// A TODOS sus canales (Telegram y WhatsApp): el cliente lo ve donde esté. El archivo copiado solo existe en Telegram.
 async function enqueueReply(db, cfg, msg, client, text, { now = Date.now(), copy_from = null, hint = false } = {}) {
-  const t = clientTarget(cfg, client);
-  if (!t) return null;
-  const doc = base(`msgr|${msg.id}|${now}`, t.to, text ? `💬 ${text}`.slice(0, 3900) : "", { channel: t.channel, kind: "client_message", actions: [], copy_from, hint, msg_id: msg.id, side: "client" }, now);
-  doc.lang = client.lang || cfg.defaultLocale; doc.client_id = client.id;
-  return put(db, doc);
+  const ids = [];
+  for (const t of clientTargets(cfg, client)) {
+    if (!text && t.channel !== "telegram") continue;
+    const doc = base(`msgr|${msg.id}|${t.channel}|${now}`, t.to, text ? `💬 ${text}`.slice(0, 3900) : "", { channel: t.channel, kind: "client_message", actions: [], copy_from: t.channel === "telegram" ? copy_from : null, hint, msg_id: msg.id, side: "client" }, now);
+    doc.lang = client.lang || cfg.defaultLocale; doc.client_id = client.id;
+    const id = await put(db, doc); if (id) ids.push(id);
+  }
+  return ids.length ? ids[0] : null;
 }
 
 // Alguien se registró en el bot con un correo que ya usa otro cliente (p. ej. uno creado a mano en el panel).
@@ -208,4 +217,4 @@ async function enqueueAlert(db, cfg, { key, text, subject, actions = [] }, { now
   return out;
 }
 
-module.exports = { enqueueAlert, staff, clientTarget, adminTarget, enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, enqueuePortalNotice, enqueueWebSignup, SUPPORT_WINDOW_MS, STALE_MIN };
+module.exports = { clientTargets, enqueueAlert, staff, clientTarget, adminTarget, enqueueClientMessage, enqueueReply, enqueuePaymentReported, enqueueStaleSummary, enqueueDuplicateContact, enqueueSupportCard, enqueueChatIn, enqueueChatClosed, enqueueAdminChatClosed, enqueuePortalNotice, enqueueWebSignup, SUPPORT_WINDOW_MS, STALE_MIN };

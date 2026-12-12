@@ -746,7 +746,7 @@ function createBot({ tg, api, cfg, hooks = {} }) {
   // Envía los avisos pendientes (vencimientos, pago entregado/rechazado) y confirma cada uno al backend.
   // Teclado de un cliente según su perfil (con «Cancelar comunicación» si está hablando con soporte).
   async function clientKb(to, lang) { const p = await profile({ lang }, { id: Number(to) }); return kbRows(lang, p, isAdmin(to)); }
-  const ref = (to, r) => (r && r.message_id ? { chat_id: String(to), message_id: r.message_id } : null);
+  const ref = (to, r) => (r && r.message_id ? { chat_id: String(to), message_id: r.message_id } : r && r.wa_id ? { wa_id: r.wa_id } : null); // WhatsApp: su id (para ✓✓)
 
   // Aviso con el diseño de la marca (it.fmt, ver messaging/chat.js): imagen arriba, texto con formato, botones con
   // enlace (+ los propios del bot) y firma. Si Telegram no acepta el formato o la imagen, se manda lo más simple que funcione.

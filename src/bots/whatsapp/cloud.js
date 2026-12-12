@@ -48,7 +48,8 @@ function createCloud({ phoneId, token, version = "v25.0", template = {}, window:
 
   async function sendText(to, text) {
     const body = String(text || "").slice(0, 4096);
-    return guarded(to, body, () => send(to, { type: "text", text: { body, preview_url: false } }));
+    const r = await guarded(to, body, () => send(to, { type: "text", text: { body, preview_url: false } }));
+    return r && r.messages && r.messages[0] ? r.messages[0].id : null; // id del mensaje (sus confirmaciones llegan por el webhook)
   }
   // Botones (hasta 3, títulos de 20) o lista (hasta 10, títulos de 24 + descripción de 72). Más opciones: false (texto numerado).
   async function sendInteractive(to, body, options, { button = "Opciones" } = {}) {
@@ -94,7 +95,16 @@ function createCloud({ phoneId, token, version = "v25.0", template = {}, window:
   const seen = (from) => recent.set(String(from), Date.now());
   const markRead = (wamid) => graph("POST", `${phoneId}/messages`, { messaging_product: "whatsapp", status: "read", message_id: wamid }).catch(() => {}); // doble check azul
 
-  return { interactive: true, sendText, sendInteractive, sendImage, sendDocument, download, check, seen, markRead, flat };
+  // Perfil con la API oficial: aquí solo el «info» (about). El nombre lo aprueba Meta y la foto se cambia en el
+  // Administrador de WhatsApp de Meta.
+  async function setProfile({ name, about, photo } = {}) {
+    const errors = [];
+    if (about != null) { try { await graph("POST", `${phoneId}/whatsapp_business_profile`, { messaging_product: "whatsapp", about: String(about).slice(0, 139) }); } catch (e) { errors.push(`info: ${e.message}`); } }
+    if (name) errors.push("nombre: con la API oficial lo cambia y aprueba Meta (Administrador de WhatsApp)");
+    if (photo) errors.push("foto: con la API oficial se cambia en el Administrador de WhatsApp de Meta");
+    return errors;
+  }
+  return { interactive: true, sendText, sendInteractive, sendImage, sendDocument, download, check, seen, markRead, flat, setProfile, account: phoneId };
 }
 
 module.exports = { createCloud, flat };

@@ -10,6 +10,7 @@ const adminNotify = require("../notify/admin");
 const { makeGuard } = require("../auth/middleware");
 const { audit } = require("../lib/audit");
 const { emit } = require("../lib/events");
+const msgStatus = require("../admin/msgStatus");
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const MAX_TEXT = 1000;
@@ -31,6 +32,7 @@ const pubMsg = async (db, m, names) => ({
   id: m.id, conversation_id: m.conversation_id || null, direction: m.direction, text: m.text || "", media: !!m.media,
   by: m.by || null, by_name: m.direction === "out" ? (m.by_name || await actorLabel(db, m.by, names)) : null,
   read: !!m.read, at: m.createdAt, in_telegram: !!(m.tg_client || m.tg_admin),
+  status: msgStatus.state(m), delivered_at: m.delivered_at || null, read_at: m.read_at || null, channel: m.channel || null,
 });
 // Las copias en Telegram se borran desde el bot (es quien tiene el token): se le encarga por la cola.
 async function queueTelegramDeletes(db, refs) {
@@ -79,9 +81,8 @@ function messagesRouter({ db, cfg, fetchImpl }) {
     const c = await client(req, res); if (!c) return;
     const names = new Map();
     const all = await db.collection("messages").find({ client_id: c.id }).sort({ createdAt: -1 }).limit(300).toArray();
-    const unread = all.filter((m) => m.direction === "in" && !m.read);
-    for (const m of unread) await db.collection("messages").updateOne({ id: m.id }, { $set: { read: true } });
-    if (unread.length) emit("message", { client_id: c.id, action: "read" });
+    // ?peek=1: solo mirar (la pestaña del panel está en segundo plano): no se marca leído.
+    if (req.query.peek !== "1") await msgStatus.adminRead(db, c.id);
     const conv = await chats.active(db, c.id);
     const list = await chats.list(db, c.id);
     const counts = new Map(); for (const m of all) if (m.conversation_id) counts.set(m.conversation_id, (counts.get(m.conversation_id) || 0) + 1);
@@ -115,6 +116,7 @@ function messagesRouter({ db, cfg, fetchImpl }) {
     const msg = { id: crypto.randomUUID(), client_id: c.id, conversation_id: t.conversation.id, direction: "out", channel: target.channel, text, media: false,
       by: me, by_name: `${webName(req)} (web)`, read: true, createdAt: new Date() };
     await db.collection("messages").insertOne(msg);
+    await msgStatus.adminRead(db, c.id); // quien responde, leyó
     await adminNotify.enqueueReply(db, cfg, msg, c, text, { hint: t.before === 0 });
     emit("message", { client_id: c.id, conversation_id: msg.conversation_id, message_id: msg.id, direction: "out" });
     res.status(201).json({ message: await pubMsg(db, msg, new Map()), conversation_id: t.conversation.id });

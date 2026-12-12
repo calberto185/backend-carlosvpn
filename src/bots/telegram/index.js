@@ -70,10 +70,24 @@ async function main() {
     cur = { key, tg, bot, gen: my };
     console.log(`[bot] @${me.username} en marcha (token del ${conf.source === "panel" ? "panel" : ".env"})`);
     report({ status: "connected", source: conf.source, me: { id: me.id, username: me.username, name: me.first_name } });
-    // Botón «Menú» y textos del perfil del bot (en segundo plano; si falla no detiene el bot).
-    require("./menu").setupMenu(tg, { brand: brandCfg.brandName, defaultLang: norm(env.DEFAULT_LOCALE) || "ru" })
-      .then((r) => console.log(`[bot] menú y descripción: ${r.ok} ok, ${r.failed} con error`)).catch(() => {});
+    cur.me = me;
+    // Botón «Menú», textos del perfil y, si cambiaron en el panel, nombre y foto (en segundo plano; no detiene el bot).
+    applyProfile(cur).catch((e) => console.error("[bot] perfil:", e.message));
     run();
+  }
+  // Perfil del bot: descripciones y comandos siempre (con lo editado en el panel encima); nombre y foto solo si cambiaron.
+  async function applyProfile(c, { force = false } = {}) {
+    if (!c || !c.tg || !c.me) return;
+    const menu = require("./menu"), defaultLang = norm(env.DEFAULT_LOCALE) || "ru";
+    let p = { profile: {}, version: 0, applied: null };
+    try { p = await api.botProfile("telegram"); } catch (e) { console.error("[bot] perfil (backend):", e.message); }
+    const r = await menu.setupMenu(c.tg, { brand: brandCfg.brandName, defaultLang, about: (p.profile && p.profile.about) || {}, short: (p.profile && p.profile.short) || {} });
+    console.log(`[bot] menú y descripción: ${r.ok} ok, ${r.failed} con error`);
+    const id = await menu.applyIdentity(c.tg, api, p, { defaultLang, force, account: c.me.username });
+    if (id) {
+      await api.botProfileApplied({ channel: "telegram", version: p.version, account: c.me.username, ok: id.ok && !r.failed, errors: id.errors, photo: id.photo, names: id.names }).catch(() => {});
+      console.log(`[bot] perfil v${p.version}: ${id.ok ? "aplicado" : `con errores: ${id.errors.join("; ")}`}`);
+    }
   }
   let starting = Promise.resolve();
   const restart = (force = false) => (starting = starting.then(async () => { if (force) cur = null; await start(); }).catch((e) => console.error("[bot] arranque:", e.message)));
@@ -95,6 +109,7 @@ async function main() {
     else if (ev.type === "outbox" && (!ev.channel || ev.channel === "telegram")) run();
     else if (ev.type === "tg_config") restart();
     else if (ev.type === "tg_cmd" && ev.cmd === "restart") restart(true);
+    else if (ev.type === "bot_profile") applyProfile(cur, { force: true }).catch((e) => console.error("[bot] perfil:", e.message));
   } });
   await restart();
 

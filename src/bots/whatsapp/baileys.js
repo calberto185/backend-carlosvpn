@@ -19,7 +19,7 @@ function unwrap(msg) {
   return c;
 }
 
-async function createBaileys({ dir, onState = () => {}, onMessage = () => {}, log = console, browserName = "Carlos VPN" }) {
+async function createBaileys({ dir, onState = () => {}, onMessage = () => {}, onReceipt = null, log = console, browserName = "Carlos VPN" }) {
   const B = await import("baileys");
   const makeWASocket = typeof B.default === "function" ? B.default : (B.default && B.default.default) || B.makeWASocket;
   const { useMultiFileAuthState, DisconnectReason, Browsers, downloadMediaMessage, fetchLatestBaileysVersion } = B;
@@ -56,6 +56,17 @@ async function createBaileys({ dir, onState = () => {}, onMessage = () => {}, lo
         onState({ status: "connecting", error: `desconectado (${code || "?"})` });
         later(code === DisconnectReason.restartRequired ? 500 : Math.min((delay *= 2), 60000));
       }
+    });
+    // Confirmaciones de lo que enviamos: 3 = entregado en su teléfono, 4/5 = leído (si tiene activadas las confirmaciones).
+    s.ev.on("messages.update", (ups) => {
+      if (!onReceipt) return;
+      const rec = { delivered: [], read: [] };
+      for (const u of ups || []) {
+        if (!u || !u.key || !u.key.fromMe || !u.update || u.update.status == null) continue;
+        const st = Number(u.update.status);
+        if (st >= 4) rec.read.push(u.key.id); else if (st === 3) rec.delivered.push(u.key.id);
+      }
+      for (const k of ["delivered", "read"]) if (rec[k].length) Promise.resolve(onReceipt(rec[k], k)).catch(() => {});
     });
     s.ev.on("messages.upsert", async ({ messages, type }) => {
       if (type !== "notify") return;
@@ -103,7 +114,8 @@ async function createBaileys({ dir, onState = () => {}, onMessage = () => {}, lo
   async function out(to, content) {
     const jid = await target(to);
     await pace();
-    try { await sock.sendMessage(jid, content); } catch (e) { throw new WaError(`WhatsApp: ${String(e.message || e).slice(0, 150)}`); }
+    let r; try { r = await sock.sendMessage(jid, content); } catch (e) { throw new WaError(`WhatsApp: ${String(e.message || e).slice(0, 150)}`); }
+    return r && r.key ? r.key.id : null; // id del mensaje en WhatsApp (para sus confirmaciones ✓✓)
   }
 
   await connect();
@@ -113,6 +125,16 @@ async function createBaileys({ dir, onState = () => {}, onMessage = () => {}, lo
     sendText: (to, text) => out(to, { text: String(text || "").slice(0, 4096) }),
     sendImage: (to, buf, mime, caption) => out(to, { image: buf, mimetype: mime, ...(caption ? { caption } : {}) }),
     sendDocument: (to, buf, mime, name, caption) => out(to, { document: buf, mimetype: mime, fileName: name, ...(caption ? { caption } : {}) }),
+    // Perfil de la cuenta vinculada (panel → Mensajes → Perfil de los bots): nombre, info y foto (JPG).
+    get account() { return sock && sock.user ? digits(String(sock.user.id).split(":")[0].split("@")[0]) : ""; },
+    async setProfile({ name, about, photo } = {}) {
+      if (!ready || !sock) throw new WaError("WhatsApp no está conectado");
+      const errors = [];
+      if (name) { try { await sock.updateProfileName(name); } catch (e) { errors.push(`nombre: ${String(e.message || e).slice(0, 120)}`); } }
+      if (about != null) { try { await sock.updateProfileStatus(about); } catch (e) { errors.push(`info: ${String(e.message || e).slice(0, 120)}`); } }
+      if (photo) { try { await sock.updateProfilePicture(`${this.account}@s.whatsapp.net`, photo); } catch (e) { errors.push(`foto: ${String(e.message || e).slice(0, 120)}`); } }
+      return errors;
+    },
     async logout() { ready = false; try { if (sock) await sock.logout(); } catch { /* ya estaba cerrada */ } wipe(); onState({ status: "logged_out" }); later(1500); },
     async restart() { ready = false; try { sock && sock.end(undefined); } catch { /* nada */ } later(500); },
     async stop() { stopped = true; clearTimeout(timer); ready = false; try { sock && sock.end(undefined); } catch { /* nada */ } },

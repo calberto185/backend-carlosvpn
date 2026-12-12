@@ -491,9 +491,9 @@ test("chat desde la web: el panel escribe por Telegram, ve las respuestas, se pa
   await s.bot.pump();
   assert.ok(s.out.some((o) => o.chat === "111" && /te escribe soporte/.test(o.text)));
   assert.equal(s.out.filter((o) => o.chat === "111" && o.keyboard).pop().keyboard[0][0], "❌ Cancelar comunicación con soporte");
-  // El cliente responde: no va a ningún Telegram de admin (la lleva la web); aparece en la bandeja sin leer
+  // El cliente responde: aparece en la bandeja sin leer y, aunque la lleve la web, el equipo también lo recibe por Telegram
   await s.say("Hola, no me conecta"); const n = s.out.length; await s.bot.pump();
-  assert.ok(!s.out.slice(n).some((o) => String(o.chat) === "900001"));
+  assert.ok(s.out.slice(n).some((o) => String(o.chat) === "900001" && /Hola, no me conecta/.test(o.text)), "aviso al equipo por Telegram");
   let inbox = await j("/api/inbox", { token: sup });
   assert.equal(inbox.body.items[0].client.name, "Juan"); assert.equal(inbox.body.items[0].unread, 1); assert.equal(inbox.body.items[0].owner.mine, true);
   assert.equal((await j("/api/inbox/unread", { token: sup })).body.unread, 1);
