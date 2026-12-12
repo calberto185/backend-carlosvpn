@@ -16,6 +16,7 @@ const { emit } = require("../lib/events");
 const err = (m, code = "VALIDATION") => Object.assign(new Error(m), { code });
 const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const TTL_MS = 15 * 60e3, ATTEMPTS = 5, RESEND_MS = 60e3;
+const MAX_SENDS = 4, SENDS_WINDOW_MS = 15 * 60e3; // el primer envío + 3 reenvíos cada 15 min (por correo)
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
 
 const enabled = (cfg) => smtpReady(cfg);
@@ -39,18 +40,43 @@ async function start(db, cfg, input, { ip = "", now = Date.now() } = {}) {
 
   const prev = await db.collection("portal_signups").find({ email }).toArray();
   const fresh = prev.find((x) => now - new Date(x.createdAt).getTime() < RESEND_MS);
-  if (fresh) return { id: fresh.id, sent_to: mask(email) }; // no más de un correo por minuto
+  if (fresh) return { id: fresh.id, sent_to: mask(email), wait_s: Math.ceil((RESEND_MS - (now - new Date(fresh.createdAt).getTime())) / 1000) }; // no más de un correo por minuto
+  // Límite de envíos por correo (también si vuelve atrás y lo pide de nuevo): se arrastra la cuenta de los últimos 15 min.
+  const last = prev.find((x) => now - new Date(x.first_at || x.createdAt).getTime() < SENDS_WINDOW_MS);
+  const sends = last ? (last.sends || 1) + 1 : 1, first_at = last ? new Date(last.first_at || last.createdAt) : new Date(now);
+  if (sends > MAX_SENDS) throw Object.assign(err("too_many", "TOO_MANY"), { wait_s: Math.ceil((first_at.getTime() + SENDS_WINDOW_MS - now) / 1000) });
   await db.collection("portal_signups").deleteMany({ email });
 
   const id = portal.rand(18);
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
   await db.collection("portal_signups").insertOne({ id, email, name, country, lang, recover, marketing, password_hash: await hashPassword(b.password), code_hash: sha256(`${id}:${code}`),
-    attempts: 0, ip, expires_at: new Date(now + TTL_MS), createdAt: new Date(now) });
-  const mail = msgs.signupEmail(cfg, lang, { code });
-  await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `psign|${id}`, kind: "portal_code", k: 0, channel: "email", to: email, lang, subject: mail.subject, text: mail.text,
-    meta: { signup: id }, sub_id: null, client_id: null, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
+    attempts: 0, sends, first_at, ip, expires_at: new Date(now + TTL_MS), createdAt: new Date(now) });
+  await sendCode(db, cfg, { id, email, lang }, code, now, 1);
+  return { id, sent_to: mask(email), wait_s: RESEND_MS / 1000 };
+}
+async function sendCode(db, cfg, d, code, now, n) {
+  const mail = msgs.signupEmail(cfg, d.lang, { code });
+  await db.collection("outbox").insertOne({ id: crypto.randomUUID(), key: `psign|${d.id}${n > 1 ? `|${n}` : ""}`, kind: "portal_code", k: 0, channel: "email", to: d.email, lang: d.lang, subject: mail.subject, text: mail.text,
+    meta: { signup: d.id }, sub_id: null, client_id: null, state: "pending", attempts: 0, error: "", createdAt: new Date(now), updatedAt: new Date(now) });
   emit("outbox", { channel: "email" });
-  return { id, sent_to: mask(email) };
+}
+const clearSent = async (db, id) => { for (const o of await db.collection("outbox").find({ kind: "portal_code", "meta.signup": id }).toArray()) await db.collection("outbox").updateOne({ id: o.id }, { $set: { text: "" } }); };
+
+/** «Reenviar código»: uno NUEVO al mismo correo (el anterior deja de valer). Mínimo 60 s entre envíos, máximo 4 cada 15 min. */
+async function resend(db, cfg, id, { now = Date.now() } = {}) {
+  const d = typeof id === "string" && id.length <= 60 ? await db.collection("portal_signups").findOne({ id }) : null;
+  if (!d) throw err("expired", "CODE_EXPIRED");
+  const since = now - new Date(d.createdAt).getTime();
+  if (since < RESEND_MS) throw Object.assign(err("wait", "RESEND_WAIT"), { wait_s: Math.ceil((RESEND_MS - since) / 1000) });
+  const first = new Date(d.first_at || d.createdAt).getTime(), restart = now - first >= SENDS_WINDOW_MS;
+  const sends = restart ? 1 : (d.sends || 1) + 1;
+  if (sends > MAX_SENDS) throw Object.assign(err("too_many", "TOO_MANY"), { wait_s: Math.ceil((first + SENDS_WINDOW_MS - now) / 1000) });
+  const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
+  await clearSent(db, id);
+  const n = (d.n || 1) + 1;
+  await db.collection("portal_signups").updateOne({ id }, { $set: { code_hash: sha256(`${id}:${code}`), attempts: 0, sends, n, first_at: new Date(restart ? now : first), expires_at: new Date(now + TTL_MS), createdAt: new Date(now) } });
+  await sendCode(db, cfg, d, code, now, n);
+  return { id, sent_to: mask(d.email), wait_s: RESEND_MS / 1000, left: MAX_SENDS - sends };
 }
 
 /** Confirma el código. Devuelve { client, created, device, device_id } (este navegador queda de confianza). */
@@ -65,7 +91,7 @@ async function verify(db, cfg, id, code, { ua = "", now = Date.now() } = {}) {
   let c = await db.collection("clients").findOne({ email: d.email }), created = false;
   if (!c && d.recover) throw err("no_account", "NO_ACCOUNT"); // el dueño del correo ya lo confirmó: puede saber que no hay cuenta
   await db.collection("portal_signups").deleteMany({ email: d.email });
-  for (const o of await db.collection("outbox").find({ key: `psign|${id}` }).toArray()) await db.collection("outbox").updateOne({ id: o.id }, { $set: { text: "" } });
+  await clearSent(db, id);
 
   if (c && c.state === "bloqueado") throw err("blocked", "BLOCKED");
   if (!c) {
@@ -87,4 +113,4 @@ function mask(e) {
   return `${m}@${dom}`;
 }
 
-module.exports = { start, verify, enabled, TTL_MS };
+module.exports = { start, resend, verify, enabled, TTL_MS };
